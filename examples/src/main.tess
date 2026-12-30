@@ -1,0 +1,193 @@
+// Tess.Tui 示例工程（独立 L2 插件宿主，单入口 + 子命令）
+//
+// 运行（在 examples 目录下）：
+//   tessc run src/main.tess -- info
+//   tessc run src/main.tess -- demo
+//   tessc run src/main.tess -- scene
+//   tessc run src/main.tess -- form
+
+import std::cli;
+import plugin::tess_tui;
+
+fn print_usage() -> Unit {
+    eprintln("usage: tess_tui_examples <command>");
+    eprintln("  info    show package, backend and capability information");
+    eprintln("  demo    automated self-check (prints 'tui: ok')");
+    eprintln("  scene   print the sample scene text");
+    eprintln("  form    verify the sample scene against the current backend");
+    return;
+}
+
+fn q(text: String) -> String {
+    return "\"" + text + "\"";
+}
+
+fn nl() -> String {
+    return "\n";
+}
+
+// 统一 UI 语法示例：一个面板 + 纵向容器 + 四类控件。
+fn demo_scene() -> String {
+    return "panel main " + q("Tess.Tui 示例") + " 480x320 {" + nl() + "  col body pad=12 gap=8 {" + nl() + "    label title " + q("请输入姓名") + nl() + "    input name placeholder=" + q("Your name") + nl() + "    check agree " + q("同意") + " checked=true" + nl() + "    button submit " + q("确定") + nl() + "  }" + nl() + "}";
+}
+
+fn cmd_info() -> Result<Unit, Error> {
+    let name = tess_tui::package_name()?;
+    let version = tess_tui::package_version()?;
+    let platform = tess_tui::package_platform()?;
+    let backend = tess_tui::backend_name()?;
+    print(format("{} {} ({}) backend={}", name, version, platform, backend));
+    let bits = tess_tui::capability_bits()?;
+    print(format("capability bits: {}", bits));
+    let width = tess_tui::screen_width()?;
+    let height = tess_tui::screen_height()?;
+    print(format("screen: {}x{}", width, height));
+    return ok(());
+}
+
+fn cmd_scene() -> Result<Unit, Error> {
+    print(demo_scene());
+    return ok(());
+}
+
+fn cmd_form() -> Result<Unit, Error> {
+    let text = demo_scene();
+    let count = tess_tui::scene_check(&text)?;
+    print(format("scene nodes: {}", count));
+    let title_key = "title";
+    let title = tess_tui::scene_find_text(&text, &title_key)?;
+    print(format("title: {}", title));
+    match (tess_tui::scene_verify(&text)) {
+        case ok(created) => {
+            print(format("mounted controls: {}", created));
+        }
+        case err(fault) => {
+            print(format("mount skipped: {}", fault.message));
+        }
+    }
+    return ok(());
+}
+
+// 每项校验单独成函数，避免在单函数内多次跨插件调用触发 MIR 限制。
+fn check_name() -> Unit {
+    match (tess_tui::package_name()) {
+        case ok(name) => {
+            if (name != "tess.tui") {
+                panic("unexpected package name");
+            }
+        }
+        case err(fault) => {
+            panic(format("package_name: {}", fault.message));
+        }
+    }
+    return;
+}
+
+fn check_scene_count() -> Unit {
+    let text = demo_scene();
+    match (tess_tui::scene_check(&text)) {
+        case ok(count) => {
+            if (count != 6) {
+                panic("unexpected scene node count");
+            }
+        }
+        case err(fault) => {
+            panic(format("scene_check: {}", fault.message));
+        }
+    }
+    return;
+}
+
+fn check_button_count() -> Unit {
+    let text = demo_scene();
+    let keyword = "button";
+    match (tess_tui::scene_count(&text, &keyword)) {
+        case ok(count) => {
+            if (count != 1) {
+                panic("unexpected button count");
+            }
+        }
+        case err(fault) => {
+            panic(format("scene_count: {}", fault.message));
+        }
+    }
+    return;
+}
+
+fn check_title_text() -> Unit {
+    let text = demo_scene();
+    let key = "title";
+    match (tess_tui::scene_find_text(&text, &key)) {
+        case ok(title) => {
+            if (title != "请输入姓名") {
+                panic("unexpected title text");
+            }
+        }
+        case err(fault) => {
+            panic(format("scene_find_text: {}", fault.message));
+        }
+    }
+    return;
+}
+
+fn check_capability() -> Unit {
+    match (tess_tui::capability_bits()) {
+        case ok(bits) => {
+            if (bits < 7) {
+                panic("unexpected capability bits");
+            }
+        }
+        case err(fault) => {
+            panic(format("capability_bits: {}", fault.message));
+        }
+    }
+    return;
+}
+
+fn check_screen() -> Unit {
+    match (tess_tui::screen_width()) {
+        case ok(width) => {
+            if (width <= 0) {
+                panic("unexpected screen width");
+            }
+        }
+        case err(fault) => {
+            panic(format("screen_width: {}", fault.message));
+        }
+    }
+    return;
+}
+
+fn cmd_demo() -> Result<Unit, Error> {
+    check_name();
+    check_scene_count();
+    check_button_count();
+    check_title_text();
+    check_capability();
+    check_screen();
+    print("tui: ok");
+    return ok(());
+}
+
+fn main() -> Result<Unit, Error> {
+    let args = cli::args();
+    if (args.len() < 2) {
+        print_usage();
+        return ok(());
+    }
+    let command = args[1];
+    if (command == "info") {
+        return cmd_info();
+    }
+    if (command == "demo") {
+        return cmd_demo();
+    }
+    if (command == "scene") {
+        return cmd_scene();
+    }
+    if (command == "form") {
+        return cmd_form();
+    }
+    print_usage();
+    return ok(());
+}

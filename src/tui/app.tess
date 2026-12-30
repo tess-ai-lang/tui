@@ -1,0 +1,142 @@
+// Tess.Tui 封装层 — 应用（平台检测、事件循环、统一通知）
+//
+// 职责：平台识别与能力描述、事件循环推进（poke / quit_loop）、统一消息通知。
+// 只依赖纯逻辑层 domain.tess 与平台后端 backend（默认 win.tess，POSIX 构建时替换为
+// posix.tess）；不声明 extern。
+
+import "domain.tess" as d;
+import "win.tess" as backend;
+
+// ---- 平台 ----
+
+/// 当前后端标签（win32 / gtk）。
+pub fn backend_name() -> String {
+    return backend::backend_tag();
+}
+
+/// 当前进程是否在 Windows 宿主机上（按后端标签判定）。
+pub fn is_host_windows() -> Bool {
+    let tag = backend::backend_tag();
+    return tag == "win32";
+}
+
+/// 当前后端是否可用。
+pub fn is_available() -> Bool {
+    return backend::is_platform_supported();
+}
+
+/// 当前后端能力位（bit0 窗口、bit1 控件、bit2 布局容器、bit3 事件循环、bit4 绘制）。
+pub fn capability_bits() -> Int {
+    let tag = backend::backend_tag();
+    if (tag == "gtk") {
+        return 31;
+    }
+    return 7;
+}
+
+/// 是否支持窗口能力。
+pub fn supports_windows() -> Bool {
+    let bits = capability_bits();
+    return (bits & 1) == 1;
+}
+
+/// 是否支持控件能力。
+pub fn supports_controls() -> Bool {
+    let bits = capability_bits();
+    return (bits & 2) == 2;
+}
+
+/// 是否支持布局容器能力。
+pub fn supports_layout() -> Bool {
+    let bits = capability_bits();
+    return (bits & 4) == 4;
+}
+
+/// 是否支持事件循环能力。
+pub fn supports_loop() -> Bool {
+    let bits = capability_bits();
+    return (bits & 8) == 8;
+}
+
+/// 主屏宽度（像素）；后端不提供时为 0。
+pub fn screen_width() -> Int {
+    return backend::screen_width();
+}
+
+/// 主屏高度（像素）；后端不提供时为 0。
+pub fn screen_height() -> Int {
+    return backend::screen_height();
+}
+
+// ---- 事件循环 ----
+
+/// 初始化后端（GTK 后端执行 gtk_init_check；Win32 后端恒成功）。
+pub fn init_backend() -> Result<Unit, Error> {
+    let tag = backend::backend_tag();
+    if (tag == "gtk") {
+        let rc = backend::gtk_init();
+        if (rc == 0) {
+            return err(Error::new(d::platform_message("gtk_init_check", 0)));
+        }
+        return ok(());
+    }
+    return ok(());
+}
+
+/// 推进一轮事件循环：`blocking` 为 true 时无事件则阻塞等待，`timeout_ms` 非负时
+/// 无事件则最多休眠 `timeout_ms` 毫秒后返回（0 表示立即返回）。返回是否处理了事件。
+pub fn poke(blocking: Bool, timeout_ms: Int) -> Bool {
+    let tag = backend::backend_tag();
+    if (tag == "gtk") {
+        if (backend::events_pending()) {
+            let rc = backend::iterate(false);
+            return rc >= 0;
+        }
+        if (blocking) {
+            let rc = backend::iterate(true);
+            return rc >= 0;
+        }
+        if (timeout_ms > 0) {
+            backend::sleep_ms(timeout_ms);
+        }
+        return false;
+    }
+    if (backend::events_pending()) {
+        return false;
+    }
+    if (timeout_ms > 0) {
+        backend::sleep_ms(timeout_ms);
+        return false;
+    }
+    if (blocking) {
+        backend::sleep_ms(16);
+        return false;
+    }
+    return false;
+}
+
+/// 请求退出事件循环。
+pub fn quit_loop() -> Unit {
+    backend::main_quit();
+    return;
+}
+
+// ---- 通知 ----
+
+/// 弹出系统消息提示（GTK 用消息对话框）；返回响应码。
+pub fn notify(title: String, text: String) -> Result<Int, Error> {
+    if (title.len() == 0) {
+        return err(Error::new(d::invalid_argument_message("title must not be empty")));
+    }
+    let tag = backend::backend_tag();
+    if (tag != "gtk") {
+        return err(Error::new(d::not_supported_message("notify (Win32 backend has no dialog without a window procedure)")));
+    }
+    let text_c = backend::text_buffer(text);
+    if (text_c == 0) {
+        return err(Error::new(d::out_of_memory_message()));
+    }
+    let response = backend::message_dialog(0, 0, 1, 1, text_c);
+    backend::free_mem(text_c);
+    return ok(response);
+}

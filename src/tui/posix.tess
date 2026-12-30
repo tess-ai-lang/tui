@@ -1,0 +1,654 @@
+// Tess.Tui — GTK 3 后端（Windows: libgtk-3-0.dll / libgobject-2.0-0.dll / libglib-2.0-0.dll；
+// POSIX 构建时由 build.ps1 把库名替换为 libgtk-3.so.0 / libgobject-2.0.so.0 / libglib-2.0.so.0）
+//
+// 用法：import "win.tess" as backend;（POSIX 构建时由 build.ps1 在系统临时目录用本文件
+// 覆盖 win.tess 后编译，仓库不维护重复的后端副本）
+// 设计：与 win.tess 保持完全一致的公开 API 签名与语义；系统调用全部经 extern fn 声明并
+// 集中在尽量小的 unsafe 块内，参数与返回值只用 Int / Bool / Unit。
+//
+// 后端策略（无回调路线）：Tess 无法把函数指针传给 GTK，因此不注册 clicked / draw 等信号
+// 回调；事件采用 gtk_main_iteration_do(false) 轮询 + 控件状态查询。`send_message` 以
+// 消息语义映射为控件状态操作（BM_GETCHECK / BM_SETCHECK / WM_SETTEXT / WM_GETTEXT /
+// BM_CLICK），两后端语义一致。
+
+import "domain.tess" as d;
+
+// ---- 后端标识 ----
+
+/// 后端标签（win32 / gtk）。
+pub fn backend_tag() -> String {
+    return "gtk";
+}
+
+/// 当前平台是否可用。
+pub fn is_platform_supported() -> Bool {
+    return true;
+}
+
+// ---- GTK3 ----
+
+extern "libgtk-3-0.dll" fn gtk_init_check() -> Int;
+extern "libgtk-3-0.dll" fn gtk_main_iteration_do(blocking: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_events_pending() -> Int;
+extern "libgtk-3-0.dll" fn gtk_main_quit() -> Unit;
+
+extern "libgtk-3-0.dll" fn gtk_window_new(window_type: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_window_set_title(window: Int, title: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_window_get_title(window: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_window_set_default_size(window: Int, width: Int, height: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_window_move(window: Int, x: Int, y: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_window_present(window: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_window_get_size(window: Int, width_ptr: Int, height_ptr: Int) -> Unit;
+
+extern "libgtk-3-0.dll" fn gtk_widget_show(widget: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_show_all(widget: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_hide(widget: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_destroy(widget: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_get_visible(widget: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_widget_set_sensitive(widget: Int, sensitive: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_get_sensitive(widget: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_widget_set_size_request(widget: Int, width: Int, height: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_set_margin_start(widget: Int, margin: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_set_margin_end(widget: Int, margin: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_set_margin_top(widget: Int, margin: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_set_margin_bottom(widget: Int, margin: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_set_halign(widget: Int, align: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_set_valign(widget: Int, align: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_get_allocated_width(widget: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_widget_get_allocated_height(widget: Int) -> Int;
+
+extern "libgtk-3-0.dll" fn gtk_container_add(container: Int, child: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_container_remove(container: Int, child: Int) -> Unit;
+
+extern "libgtk-3-0.dll" fn gtk_box_new(orientation: Int, spacing: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_box_pack_start(box: Int, child: Int, expand: Int, fill: Int, padding: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_box_pack_end(box: Int, child: Int, expand: Int, fill: Int, padding: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_box_set_spacing(box: Int, spacing: Int) -> Unit;
+
+extern "libgtk-3-0.dll" fn gtk_label_new(text: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_label_set_text(label: Int, text: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_label_get_text(label: Int) -> Int;
+
+extern "libgtk-3-0.dll" fn gtk_button_new_with_label(label: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_button_set_label(button: Int, label: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_button_get_label(button: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_button_clicked(button: Int) -> Unit;
+
+extern "libgtk-3-0.dll" fn gtk_entry_new() -> Int;
+extern "libgtk-3-0.dll" fn gtk_entry_set_text(entry: Int, text: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_entry_get_text(entry: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_entry_set_placeholder_text(entry: Int, text: Int) -> Unit;
+
+extern "libgtk-3-0.dll" fn gtk_check_button_new_with_label(label: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_toggle_button_get_active(button: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_toggle_button_set_active(button: Int, active: Int) -> Unit;
+
+extern "libgtk-3-0.dll" fn gtk_text_view_new() -> Int;
+extern "libgtk-3-0.dll" fn gtk_text_view_get_buffer(view: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_text_buffer_set_text(buffer: Int, text: Int, length: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_text_buffer_get_text(buffer: Int, start: Int, end: Int, include_hidden: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_text_buffer_get_bounds(buffer: Int, start_out: Int, end_out: Int) -> Unit;
+
+extern "libgtk-3-0.dll" fn gtk_message_dialog_new(parent: Int, flags: Int, kind: Int, buttons: Int, message_format: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_dialog_run(dialog: Int) -> Int;
+
+// ---- GObject / GLib ----
+
+extern "libgobject-2.0-0.dll" fn g_object_unref(object: Int) -> Unit;
+extern "libglib-2.0-0.dll" fn g_malloc0(bytes: Int) -> Int;
+extern "libglib-2.0-0.dll" fn g_free(memory: Int) -> Unit;
+
+// ---- 原生内存 ----
+
+pub fn alloc_zero(size: Int) -> Int {
+    if (size <= 0) {
+        return 0;
+    }
+    var ptr: Int = 0;
+    unsafe {
+        ptr = g_malloc0(size);
+    };
+    return ptr;
+}
+
+pub fn free_mem(ptr: Int) -> Unit {
+    if (ptr == 0) {
+        return;
+    }
+    unsafe {
+        g_free(ptr);
+    };
+    return;
+}
+
+fn utf8_cstr(text: String) -> Int {
+    let n = text.len();
+    let buffer = alloc_zero(n + 1);
+    if (buffer == 0) {
+        return 0;
+    }
+    let source = text.to_string();
+    let bytes = d::string_to_bytes(&source);
+    var i = 0;
+    while (i < n) {
+        d::store_u8_at(buffer, i, bytes[i] as Int);
+        i += 1;
+    }
+    d::store_u8_at(buffer, n, 0);
+    return buffer;
+}
+
+/// 把 UTF-8 文本转为原生 C 字符串缓冲（调用方负责 `free_mem`）。
+pub fn text_buffer(text: String) -> Int {
+    return utf8_cstr(text);
+}
+
+/// 读取原生 UTF-8 C 字符串为 Tess 文本。
+pub fn read_text_buffer(buffer: Int, max_bytes: Int) -> String {
+    if (buffer == 0) {
+        return "";
+    }
+    var out = "";
+    var i = 0;
+    var stop = false;
+    while (i < max_bytes && !stop) {
+        let b = d::load_u8_at(buffer, i);
+        if (b == 0) {
+            stop = true;
+        } else {
+            let chunk: [UInt8] = [b as UInt8];
+            out = out + d::bytes_to_string(&chunk);
+            i += 1;
+        }
+    }
+    return out;
+}
+
+pub fn last_error() -> Int {
+    return 0;
+}
+
+// ---- 系统度量 ----
+
+pub fn screen_width() -> Int {
+    return 0;
+}
+
+pub fn screen_height() -> Int {
+    return 0;
+}
+
+pub fn sleep_ms(ms: Int) -> Unit {
+    var i = 0;
+    while (i < ms) {
+        i += 1;
+    }
+    return;
+}
+
+// ---- 初始化与事件循环 ----
+
+pub fn gtk_init() -> Int {
+    var rc: Int = 0;
+    unsafe {
+        rc = gtk_init_check();
+    };
+    return rc;
+}
+
+pub fn iterate(blocking: Bool) -> Int {
+    var flag: Int = 0;
+    if (blocking) {
+        flag = 1;
+    }
+    var rc: Int = 0;
+    unsafe {
+        rc = gtk_main_iteration_do(flag);
+    };
+    return rc;
+}
+
+pub fn events_pending() -> Bool {
+    var rc: Int = 0;
+    unsafe {
+        rc = gtk_events_pending();
+    };
+    return rc != 0;
+}
+
+pub fn main_quit() -> Unit {
+    unsafe {
+        gtk_main_quit();
+    };
+    return;
+}
+
+// ---- 窗口 ----
+
+pub fn window_new() -> Int {
+    var handle: Int = 0;
+    unsafe {
+        handle = gtk_window_new(0);
+    };
+    return handle;
+}
+
+pub fn window_set_title(window: Int, title: Int) -> Unit {
+    unsafe {
+        gtk_window_set_title(window, title);
+    };
+    return;
+}
+
+pub fn window_get_title_ptr(window: Int) -> Int {
+    var pointer: Int = 0;
+    unsafe {
+        pointer = gtk_window_get_title(window);
+    };
+    return pointer;
+}
+
+pub fn window_set_default_size(window: Int, width: Int, height: Int) -> Unit {
+    unsafe {
+        gtk_window_set_default_size(window, width, height);
+    };
+    return;
+}
+
+pub fn window_move(window: Int, x: Int, y: Int) -> Unit {
+    unsafe {
+        gtk_window_move(window, x, y);
+    };
+    return;
+}
+
+pub fn window_present(window: Int) -> Unit {
+    unsafe {
+        gtk_window_present(window);
+    };
+    return;
+}
+
+fn window_dimension(window: Int, which: Int) -> Int {
+    let out_w = alloc_zero(4);
+    if (out_w == 0) {
+        return 0;
+    }
+    let out_h = alloc_zero(4);
+    if (out_h == 0) {
+        free_mem(out_w);
+        return 0;
+    }
+    unsafe {
+        gtk_window_get_size(window, out_w, out_h);
+    };
+    var value = 0;
+    if (which == 0) {
+        value = d::load_u32_le(out_w, 0);
+    } else {
+        value = d::load_u32_le(out_h, 0);
+    }
+    free_mem(out_w);
+    free_mem(out_h);
+    return value;
+}
+
+pub fn window_get_width(window: Int) -> Int {
+    return window_dimension(window, 0);
+}
+
+pub fn window_get_height(window: Int) -> Int {
+    return window_dimension(window, 1);
+}
+
+// ---- 控件通用 ----
+
+pub fn widget_show(widget: Int) -> Unit {
+    unsafe {
+        gtk_widget_show(widget);
+    };
+    return;
+}
+
+pub fn widget_show_all(widget: Int) -> Unit {
+    unsafe {
+        gtk_widget_show_all(widget);
+    };
+    return;
+}
+
+pub fn widget_hide(widget: Int) -> Unit {
+    unsafe {
+        gtk_widget_hide(widget);
+    };
+    return;
+}
+
+pub fn widget_destroy(widget: Int) -> Unit {
+    unsafe {
+        gtk_widget_destroy(widget);
+    };
+    return;
+}
+
+pub fn widget_get_visible(widget: Int) -> Bool {
+    var rc: Int = 0;
+    unsafe {
+        rc = gtk_widget_get_visible(widget);
+    };
+    return rc != 0;
+}
+
+pub fn widget_set_sensitive(widget: Int, sensitive: Bool) -> Unit {
+    var flag: Int = 0;
+    if (sensitive) {
+        flag = 1;
+    }
+    unsafe {
+        gtk_widget_set_sensitive(widget, flag);
+    };
+    return;
+}
+
+pub fn widget_get_sensitive(widget: Int) -> Bool {
+    var rc: Int = 0;
+    unsafe {
+        rc = gtk_widget_get_sensitive(widget);
+    };
+    return rc != 0;
+}
+
+pub fn widget_set_size_request(widget: Int, width: Int, height: Int) -> Unit {
+    unsafe {
+        gtk_widget_set_size_request(widget, width, height);
+    };
+    return;
+}
+
+pub fn widget_set_margin(widget: Int, margin: Int) -> Unit {
+    unsafe {
+        gtk_widget_set_margin_start(widget, margin);
+        gtk_widget_set_margin_end(widget, margin);
+        gtk_widget_set_margin_top(widget, margin);
+        gtk_widget_set_margin_bottom(widget, margin);
+    };
+    return;
+}
+
+pub fn widget_set_halign(widget: Int, align: Int) -> Unit {
+    unsafe {
+        gtk_widget_set_halign(widget, align);
+    };
+    return;
+}
+
+pub fn widget_set_valign(widget: Int, align: Int) -> Unit {
+    unsafe {
+        gtk_widget_set_valign(widget, align);
+    };
+    return;
+}
+
+pub fn widget_allocated_width(widget: Int) -> Int {
+    var width: Int = 0;
+    unsafe {
+        width = gtk_widget_get_allocated_width(widget);
+    };
+    return width;
+}
+
+pub fn widget_allocated_height(widget: Int) -> Int {
+    var height: Int = 0;
+    unsafe {
+        height = gtk_widget_get_allocated_height(widget);
+    };
+    return height;
+}
+
+// ---- 容器 ----
+
+pub fn container_add(container: Int, child: Int) -> Unit {
+    unsafe {
+        gtk_container_add(container, child);
+    };
+    return;
+}
+
+pub fn container_remove(container: Int, child: Int) -> Unit {
+    unsafe {
+        gtk_container_remove(container, child);
+    };
+    return;
+}
+
+pub fn box_new(orientation: Int, spacing: Int) -> Int {
+    var handle: Int = 0;
+    unsafe {
+        handle = gtk_box_new(orientation, spacing);
+    };
+    return handle;
+}
+
+pub fn box_pack_start(box: Int, child: Int, expand: Bool, fill: Bool, padding: Int) -> Unit {
+    var e: Int = 0;
+    var f: Int = 0;
+    if (expand) {
+        e = 1;
+    }
+    if (fill) {
+        f = 1;
+    }
+    unsafe {
+        gtk_box_pack_start(box, child, e, f, padding);
+    };
+    return;
+}
+
+pub fn box_pack_end(box: Int, child: Int, expand: Bool, fill: Bool, padding: Int) -> Unit {
+    var e: Int = 0;
+    var f: Int = 0;
+    if (expand) {
+        e = 1;
+    }
+    if (fill) {
+        f = 1;
+    }
+    unsafe {
+        gtk_box_pack_end(box, child, e, f, padding);
+    };
+    return;
+}
+
+pub fn box_set_spacing(box: Int, spacing: Int) -> Unit {
+    unsafe {
+        gtk_box_set_spacing(box, spacing);
+    };
+    return;
+}
+
+// ---- 控件 ----
+
+pub fn label_new(text: Int) -> Int {
+    var handle: Int = 0;
+    unsafe {
+        handle = gtk_label_new(text);
+    };
+    return handle;
+}
+
+pub fn label_set_text(label: Int, text: Int) -> Unit {
+    unsafe {
+        gtk_label_set_text(label, text);
+    };
+    return;
+}
+
+pub fn label_get_text_ptr(label: Int) -> Int {
+    var pointer: Int = 0;
+    unsafe {
+        pointer = gtk_label_get_text(label);
+    };
+    return pointer;
+}
+
+pub fn button_new(label: Int) -> Int {
+    var handle: Int = 0;
+    unsafe {
+        handle = gtk_button_new_with_label(label);
+    };
+    return handle;
+}
+
+pub fn button_set_label(button: Int, label: Int) -> Unit {
+    unsafe {
+        gtk_button_set_label(button, label);
+    };
+    return;
+}
+
+pub fn button_get_label_ptr(button: Int) -> Int {
+    var pointer: Int = 0;
+    unsafe {
+        pointer = gtk_button_get_label(button);
+    };
+    return pointer;
+}
+
+pub fn button_click(button: Int) -> Unit {
+    unsafe {
+        gtk_button_clicked(button);
+    };
+    return;
+}
+
+pub fn entry_new() -> Int {
+    var handle: Int = 0;
+    unsafe {
+        handle = gtk_entry_new();
+    };
+    return handle;
+}
+
+pub fn entry_set_text(entry: Int, text: Int) -> Unit {
+    unsafe {
+        gtk_entry_set_text(entry, text);
+    };
+    return;
+}
+
+pub fn entry_get_text_ptr(entry: Int) -> Int {
+    var pointer: Int = 0;
+    unsafe {
+        pointer = gtk_entry_get_text(entry);
+    };
+    return pointer;
+}
+
+pub fn entry_set_placeholder(entry: Int, text: Int) -> Unit {
+    unsafe {
+        gtk_entry_set_placeholder_text(entry, text);
+    };
+    return;
+}
+
+pub fn check_new(label: Int) -> Int {
+    var handle: Int = 0;
+    unsafe {
+        handle = gtk_check_button_new_with_label(label);
+    };
+    return handle;
+}
+
+pub fn check_get_active(button: Int) -> Bool {
+    var rc: Int = 0;
+    unsafe {
+        rc = gtk_toggle_button_get_active(button);
+    };
+    return rc != 0;
+}
+
+pub fn check_set_active(button: Int, active: Bool) -> Unit {
+    var flag: Int = 0;
+    if (active) {
+        flag = 1;
+    }
+    unsafe {
+        gtk_toggle_button_set_active(button, flag);
+    };
+    return;
+}
+
+pub fn text_view_new() -> Int {
+    var handle: Int = 0;
+    unsafe {
+        handle = gtk_text_view_new();
+    };
+    return handle;
+}
+
+/// 多行文本框内容（GtkTextView → GtkTextBuffer）。
+pub fn text_view_set_text(view: Int, text: Int, length: Int) -> Unit {
+    var buffer: Int = 0;
+    unsafe {
+        buffer = gtk_text_view_get_buffer(view);
+        if (buffer != 0) {
+            gtk_text_buffer_set_text(buffer, text, length);
+        }
+    };
+    return;
+}
+
+pub fn text_view_get_text(view: Int) -> Int {
+    var buffer: Int = 0;
+    var start: Int = 0;
+    var end: Int = 0;
+    unsafe {
+        buffer = gtk_text_view_get_buffer(view);
+    };
+    if (buffer == 0) {
+        return 0;
+    }
+    let bounds = alloc_zero(16);
+    if (bounds == 0) {
+        return 0;
+    }
+    unsafe {
+        gtk_text_buffer_get_bounds(buffer, bounds, bounds + 8);
+    };
+    start = d::load_u32_le(bounds, 0);
+    end = d::load_u32_le(bounds, 8);
+    var pointer: Int = 0;
+    unsafe {
+        pointer = gtk_text_buffer_get_text(buffer, start, end, 0);
+    };
+    free_mem(bounds);
+    return pointer;
+}
+
+// ---- 对话框 ----
+
+pub fn message_dialog(parent: Int, flags: Int, kind: Int, buttons: Int, text: Int) -> Int {
+    var dialog: Int = 0;
+    unsafe {
+        dialog = gtk_message_dialog_new(parent, flags, kind, buttons, text);
+    };
+    if (dialog == 0) {
+        return 0;
+    }
+    var response: Int = 0;
+    unsafe {
+        response = gtk_dialog_run(dialog);
+    };
+    return response;
+}
+
+/// 释放 GTK 对话框。
+pub fn free_dialog(dialog: Int) -> Unit {
+    if (dialog == 0) {
+        return;
+    }
+    unsafe {
+        g_object_unref(dialog);
+    };
+    return;
+}

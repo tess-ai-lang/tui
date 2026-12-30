@@ -1,0 +1,9 @@
+[package]
+name = "tess_tui_examples"
+version = "0.1.0"
+
+[build]
+plugin-mode = "static"
+
+[plugins.tess_tui]
+tlb = "libs/tess.tui.0.1.0.tlb"

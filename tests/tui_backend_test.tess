@@ -1,0 +1,134 @@
+// Tess.Tui — 封装层 + 平台后端实测（tessc test，直接导入 src/tui 源码）
+//
+// 覆盖：后端识别与能力位、系统度量、错误类别、场景挂载（win32 后端在无窗口过程时返回
+// not supported）、场景结构与校验、事件循环单步推进、通知参数校验与句柄表操作。
+
+import "../src/tui/domain.tess" as d;
+import "../src/tui/app.tess" as app;
+import "../src/tui/view.tess" as view;
+
+fn q(text: String) -> String {
+    return "\"" + text + "\"";
+}
+
+fn nl() -> String {
+    return "\n";
+}
+
+fn scene_text() -> String {
+    let out = "panel main " + q("示例") + " 480x320 {" + nl() + "  label title " + q("hi") + nl() + "}";
+    return out;
+}
+
+// ---- 后端与能力 ----
+
+test "backend identification" {
+    let name = app::backend_name();
+    let is_win = name == "win32";
+    let is_gtk = name == "gtk";
+    assert(is_win || is_gtk, "backend tag known");
+    assert(app::is_available(), "backend available");
+    assert(app::is_host_windows(), "win host backend");
+    assert(app::supports_windows(), "supports window capability bits");
+    assert(app::supports_controls(), "supports control capability bits");
+    assert(app::supports_layout(), "supports layout capability bits");
+    let loop_bits = app::capability_bits();
+    assert(loop_bits >= 0, "capability bits non-negative");
+    let bits = app::capability_bits();
+    assert(bits >= 7, "native capability bits");
+}
+
+test "screen metrics" {
+    let width = app::screen_width();
+    let height = app::screen_height();
+    assert(width > 0, "screen width positive");
+    assert(height > 0, "screen height positive");
+}
+
+// ---- 事件循环 ----
+
+test "event loop poke and quit" {
+    match (app::init_backend()) {
+        case ok(_) => {
+            assert(true, "init backend ok");
+        }
+        case err(e) => {
+            panic(format("init backend failed: {}", e.message));
+        }
+    }
+    let handled = app::poke(false, 0);
+    assert(!handled, "poke with no pending event returns false");
+    let waited = app::poke(false, 2);
+    assert(!waited, "poke with timeout returns false when no event");
+    app::quit_loop();
+}
+
+// ---- 通知参数校验 ----
+
+test "notify rejects empty title" {
+    let empty = "";
+    let body = "body";
+    let result = app::notify(empty, body);
+    let kind = "invalid argument";
+    assert(result.is_err(), "empty title must fail");
+    let fault = result.unwrap_err();
+    let message = fault.message;
+    assert(d::is_error_kind(&message, &kind), "notify empty title is invalid argument");
+}
+
+// ---- 场景结构与挂载 ----
+
+test "scene structure validation" {
+    let text = scene_text();
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            assert(d::scene_len(&scene) == 2, "two nodes");
+        }
+        case err(e) => {
+            panic(format("unexpected parse error: {}", e.message));
+        }
+    }
+}
+
+test "mount honors backend capability" {
+    let text = scene_text();
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let mounted = view::mount(&scene);
+            let name = app::backend_name();
+            let is_win = name == "win32";
+            if (is_win) {
+                assert(mounted.is_err(), "win32 mount must not create a window");
+                let fault = mounted.unwrap_err();
+                let message = fault.message;
+                assert(d::is_not_supported(&message), "win32 mount is not supported");
+            } else {
+                assert(mounted.is_ok(), "gtk mount succeeds");
+                var copy = mounted.unwrap();
+                assert(view::scene_size(&copy) > 0, "gtk mount creates controls");
+                assert(view::root_handle(&copy) != 0, "gtk mount has root");
+                view::destroy(&var copy);
+            }
+        }
+        case err(e) => {
+            panic(format("unexpected parse error: {}", e.message));
+        }
+    }
+}
+
+test "scene handle table operations" {
+    var scene = view::scene_new();
+    assert(view::scene_size(&scene) == 0, "empty scene");
+    assert(view::root_handle(&scene) == 0, "empty root");
+    let names = view::scene_names(&scene);
+    assert(names.len() == 0, "empty names");
+    let missing = "missing";
+    let found = view::handle_of(&scene, &missing);
+    assert(found.is_err(), "missing control must not resolve");
+    let fault = found.unwrap_err();
+    let message = fault.message;
+    assert(d::is_not_found(&message), "missing control is not found");
+    assert(!view::has_control(&scene, &missing), "has_control missing");
+}

@@ -1,0 +1,631 @@
+// Tess.Tui 测试辅助（tests/tui_logic_test 与 tests/tui_backend_test 共用）
+//
+// 说明：Tess 0.6.25 的 MIR 降级在「函数内让局部变量参与比较 / 作为 & 实参」时存在限制
+// （E4008），且跨模块 pub const 直接比较可能得到错误结果，因此把比较与取字段的动作
+// 集中到本模块的小函数里，测试用例只做调用与 assert。
+
+import "../src/tui/domain.tess" as d;
+
+/// 双引号。
+pub fn q(text: String) -> String {
+    return "\"" + text + "\"";
+}
+
+/// 单个引号字符。
+pub fn oneq() -> String {
+    return "\"";
+}
+
+/// 反斜杠。
+pub fn bs() -> String {
+    return "\\";
+}
+
+/// 换行。
+pub fn nl() -> String {
+    return "\n";
+}
+
+/// 节点关键字 → 节点代码。
+pub fn node_of(kind: String) -> Int {
+    return d::node_code(&kind);
+}
+
+/// 节点代码 → 节点关键字。
+pub fn keyword_of(code: Int) -> String {
+    return d::node_keyword(code);
+}
+
+/// 属性名 → 属性代码。
+pub fn attr_of(attr: String) -> Int {
+    return d::attr_code(&attr);
+}
+
+/// 平台标签 → 平台代码。
+pub fn platform_of(tag: String) -> Int {
+    return d::platform_code(&tag);
+}
+
+/// 平台代码 → 平台标签。
+pub fn tag_of(code: Int) -> String {
+    return d::platform_tag(code);
+}
+
+/// 节点是否容器。
+pub fn is_container_of(code: Int) -> Bool {
+    return d::node_is_container(code);
+}
+
+/// 节点是否可交互。
+pub fn is_interactive_of(code: Int) -> Bool {
+    return d::node_is_interactive(code);
+}
+
+/// 整数相等（隔离跨模块常量比较）。
+pub fn same(a: Int, b: Int) -> Bool {
+    return a == b;
+}
+
+/// 字符串相等。
+pub fn same_text(a: String, b: String) -> Bool {
+    return a == b;
+}
+
+/// 组合一个场景文本（panel + col + 4 个控件，含两级嵌套）。
+pub fn sample_scene_text() -> String {
+    let out = "panel main " + q("示例") + " 480x320 {" + nl() + "  col body pad=12 gap=8 {" + nl() + "    label title " + q("标题文本") + nl() + "    input name placeholder=" + q("请输入") + nl() + "    check agree " + q("同意") + " checked=true" + nl() + "    button submit " + q("确定") + nl() + "  }" + nl() + "}";
+    return out;
+}
+
+/// 只有一个 label 的最小场景。
+pub fn default_scene_text() -> String {
+    return "panel main {" + nl() + "  label title " + q("hi") + nl() + "}";
+}
+
+/// 带注释与空行的场景。
+pub fn commented_scene_text() -> String {
+    return "# note" + nl() + "panel main {" + nl() + "  " + nl() + nl() + "  label title " + q("hi") + nl() + "}";
+}
+
+/// 带转义引号与换行的场景。
+pub fn escaped_scene_text() -> String {
+    let inner = "a" + bs() + oneq() + "b";
+    let quoted = q(inner);
+    let multi = q("line1" + bs() + "nline2");
+    return "panel main " + quoted + " 100x50 {" + nl() + "  label title " + multi + nl() + "}";
+}
+
+/// 未闭合场景。
+pub fn unclosed_scene_text() -> String {
+    return "panel main {" + nl() + "  label title " + q("hi") + nl();
+}
+
+/// 解析场景，成功时返回节点个数，失败时返回 parse error 消息。
+pub fn scene_result(text: String) -> String {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            return format("nodes={}", d::scene_len(&scene));
+        }
+        case err(fault) => {
+            return fault.message;
+        }
+    }
+}
+
+/// 场景中节点个数（解析失败返回 -1）。
+pub fn scene_len_of(text: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            return d::scene_len(&scene);
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景中指定类别节点的个数（解析失败返回 -1）。
+pub fn scene_count_of(text: String, kind: String) -> Int {
+    let code = d::node_code(&kind);
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            return d::scene_count_kind(&scene, code);
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景中第 index 个节点的类别代码（缺失或解析失败返回 -1）。
+pub fn node_kind_at(text: String, index: Int) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_node(&scene, index);
+            match (found) {
+                case some(node) => {
+                    return node.kind;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景根节点名字（失败返回空串）。
+pub fn root_name_of(text: String) -> String {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_node(&scene, 0);
+            match (found) {
+                case some(node) => {
+                    return node.name;
+                }
+                case none => {
+                    return "";
+                }
+            }
+        }
+        case err(fault) => {
+            return "";
+        }
+    }
+}
+
+/// 场景根节点文本（即 panel 标题；失败返回空串）。
+pub fn root_text_of(text: String) -> String {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_node(&scene, 0);
+            match (found) {
+                case some(node) => {
+                    return node.text;
+                }
+                case none => {
+                    return "";
+                }
+            }
+        }
+        case err(fault) => {
+            return "";
+        }
+    }
+}
+
+/// 场景根节点宽度（失败返回 -1）。
+pub fn root_width_of(text: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_node(&scene, 0);
+            match (found) {
+                case some(node) => {
+                    return node.width;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景根节点高度（失败返回 -1）。
+pub fn root_height_of(text: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_node(&scene, 0);
+            match (found) {
+                case some(node) => {
+                    return node.height;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景根节点深度（失败返回 -1）。
+pub fn root_depth_of(text: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_node(&scene, 0);
+            match (found) {
+                case some(node) => {
+                    return node.depth;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景中名字为 name 的节点的类别代码（缺失返回 -1）。
+pub fn node_kind_of(text: String, name: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.kind;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景中名字为 name 的节点的文本（缺失返回空串）。
+pub fn node_text_of(text: String, name: String) -> String {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.text;
+                }
+                case none => {
+                    return "";
+                }
+            }
+        }
+        case err(fault) => {
+            return "";
+        }
+    }
+}
+
+/// 场景中名字为 name 的节点的深度（缺失返回 -1）。
+pub fn node_depth_of(text: String, name: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.depth;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景中名字为 name 的节点的 pad（缺失返回 -1）。
+pub fn node_pad_of(text: String, name: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.pad;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景中名字为 name 的节点的 gap（缺失返回 -1）。
+pub fn node_gap_of(text: String, name: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.gap;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景中名字为 name 的节点的 placeholder（缺失返回空串）。
+pub fn node_placeholder_of(text: String, name: String) -> String {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.placeholder;
+                }
+                case none => {
+                    return "";
+                }
+            }
+        }
+        case err(fault) => {
+            return "";
+        }
+    }
+}
+
+/// 场景中名字为 name 的节点是否 checked（缺失返回 false）。
+pub fn node_checked_of(text: String, name: String) -> Bool {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.checked;
+                }
+                case none => {
+                    return false;
+                }
+            }
+        }
+        case err(fault) => {
+            return false;
+        }
+    }
+}
+
+/// 场景中名字为 name 的节点是否 visible（缺失返回 false）。
+pub fn node_visible_of(text: String, name: String) -> Bool {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.visible;
+                }
+                case none => {
+                    return false;
+                }
+            }
+        }
+        case err(fault) => {
+            return false;
+        }
+    }
+}
+
+/// 场景中名字为 name 的节点是否 enabled（缺失返回 false）。
+pub fn node_enabled_of(text: String, name: String) -> Bool {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.enabled;
+                }
+                case none => {
+                    return false;
+                }
+            }
+        }
+        case err(fault) => {
+            return false;
+        }
+    }
+}
+
+/// 场景中名字为 name 的节点宽度（缺失返回 -1）。
+pub fn node_width_of(text: String, name: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.width;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 场景中是否存在名字为 name 的节点。
+pub fn scene_has(text: String, name: String) -> Bool {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return true;
+                }
+                case none => {
+                    return false;
+                }
+            }
+        }
+        case err(fault) => {
+            return false;
+        }
+    }
+}
+
+/// 解析场景，返回错误消息（成功返回空串）。
+pub fn expect_parse_error(text: String) -> String {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            return "";
+        }
+        case err(fault) => {
+            return fault.message;
+        }
+    }
+}
+
+/// 尺寸解析：宽度，非法返回 -1。
+pub fn size_width(text: String) -> Int {
+    let parsed = d::parse_size(&text);
+    match (parsed) {
+        case some(size) => {
+            return size[0];
+        }
+        case none => {
+            return -1;
+        }
+    }
+}
+
+/// 尺寸解析：高度，非法返回 -1。
+pub fn size_height(text: String) -> Int {
+    let parsed = d::parse_size(&text);
+    match (parsed) {
+        case some(size) => {
+            return size[1];
+        }
+        case none => {
+            return -1;
+        }
+    }
+}
+
+/// 布尔解析：true → 1、false → 0、其余 → -1。
+pub fn bool_value(text: String) -> Int {
+    let parsed = d::parse_bool(&text);
+    match (parsed) {
+        case some(v) => {
+            if (v) {
+                return 1;
+            }
+            return 0;
+        }
+        case none => {
+            return -1;
+        }
+    }
+}
+
+/// 颜色值（COLORREF）。
+pub fn color_value(red: Int, green: Int, blue: Int) -> Int {
+    return d::colorref(red, green, blue);
+}
+
+/// 裁剪通道。
+pub fn clamp_value(value: Int) -> Int {
+    return d::clamp_channel(value);
+}
+
+/// 把 32 位无符号值按有符号还原。
+pub fn extend_value(value: Int) -> Int {
+    return d::sign_extend_i32(value);
+}
+
+/// UTF-16 码元个数。
+pub fn utf16_len_of(text: String) -> Int {
+    return d::utf16_length(&text);
+}
+
+/// UTF-8 → UTF-16 → UTF-8 往返结果。
+pub fn utf16_roundtrip(text: String) -> String {
+    let units = d::utf8_to_utf16(text);
+    return d::utf16_to_utf8(&units);
+}
+
+/// UTF-16 码元个数（不走往返）。
+pub fn utf16_units_len(text: String) -> Int {
+    let units = d::utf8_to_utf16(text);
+    return units.len();
+}
+
+/// 字节数组 → 字符串。
+pub fn bytes_roundtrip(text: String) -> String {
+    let bytes = d::string_to_bytes(&text);
+    return d::bytes_to_string(&bytes);
+}
+
+/// 字节长度。
+pub fn byte_len_of(text: String) -> Int {
+    let bytes = d::string_to_bytes(&text);
+    return bytes.len();
+}
+
+/// 字节切片长度。
+pub fn slice_len_of(text: String, start: Int, end: Int) -> Int {
+    let part = d::byte_slice(&text, start, end);
+    return part.len();
+}
+
+/// 字节切片内容。
+pub fn slice_text_of(text: String, start: Int, end: Int) -> String {
+    return d::byte_slice(&text, start, end);
+}
+
+/// 零指针读取 8 位（守卫用例）。
+pub fn zero_load8() -> Int {
+    let zero = 0;
+    return d::load_u8_at(zero, 0);
+}
+
+/// 零指针读取 16 位（守卫用例）。
+pub fn zero_load16() -> Int {
+    let zero = 0;
+    return d::load_u16_le(zero, 0);
+}
+
+/// 零指针读取 64 位（守卫用例）。
+pub fn zero_load64() -> Int {
+    let zero = 0;
+    return d::load_ptr(zero, 0);
+}
+
+/// 错误消息类别判定。
+pub fn kind_matches(message: String, kind: String) -> Bool {
+    return d::is_error_kind(&message, &kind);
+}

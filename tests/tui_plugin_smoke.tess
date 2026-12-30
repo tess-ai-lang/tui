@@ -1,0 +1,442 @@
+// Tess.Tui — 插件导出层冒烟（tessc run；tessc test 不加载宿主插件清单）
+//
+// 说明：经 plugin:: 导入时，导出函数统一返回 Result<T, Error>（跨插件 ABI 约定）。
+// 每个断言拆成独立小函数（每个函数只做一次导出调用），规避 MIR 对多次跨插件调用与
+// 局部变量复用的限制。成功打印一行：tui plugin smoke: ok
+
+import plugin::tess_tui;
+
+fn q(text: String) -> String {
+    return "\"" + text + "\"";
+}
+
+fn nl() -> String {
+    return "\n";
+}
+
+fn scene_text() -> String {
+    return "panel main " + q("示例") + " 480x320 {" + nl() + "  col body pad=12 gap=8 {" + nl() + "    label title " + q("标题文本") + nl() + "    input name placeholder=" + q("请输入") + nl() + "    check agree " + q("同意") + " checked=true" + nl() + "    button submit " + q("确定") + nl() + "  }" + nl() + "}";
+}
+
+fn int_of(result: Result<Int, Error>, label: String) -> Int {
+    match (result) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("{}: {}", label, e.message));
+        }
+    }
+}
+
+fn text_of(result: Result<String, Error>, label: String) -> String {
+    match (result) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("{}: {}", label, e.message));
+        }
+    }
+}
+
+fn bool_of(result: Result<Bool, Error>, label: String) -> Bool {
+    match (result) {
+        case ok(v) => {
+            return v;
+        }
+        case err(e) => {
+            panic(format("{}: {}", label, e.message));
+        }
+    }
+}
+
+fn unit_of(result: Result<Unit, Error>, label: String) -> Unit {
+    match (result) {
+        case ok(_) => {
+            return;
+        }
+        case err(e) => {
+            panic(format("{}: {}", label, e.message));
+        }
+    }
+}
+
+// ---- 元数据：每项一个函数 ----
+
+fn m_package_name() -> Unit {
+    let v = text_of(tess_tui::package_name(), "package_name");
+    assert(v == "tess.tui", "package name");
+    return;
+}
+
+fn m_package_version() -> Unit {
+    let v = text_of(tess_tui::package_version(), "package_version");
+    assert(v == "0.1.0", "package version");
+    return;
+}
+
+fn m_package_platform() -> Unit {
+    let v = text_of(tess_tui::package_platform(), "package_platform");
+    assert(v == "win-x64", "package platform");
+    return;
+}
+
+fn m_backend_name() -> Unit {
+    let v = text_of(tess_tui::backend_name(), "backend_name");
+    let is_win = v == "win32";
+    let is_gtk = v == "gtk";
+    assert(is_win || is_gtk, "backend tag");
+    return;
+}
+
+fn m_host_windows() -> Unit {
+    assert(bool_of(tess_tui::is_host_windows(), "is_host_windows"), "host windows");
+    return;
+}
+
+fn m_available() -> Unit {
+    assert(bool_of(tess_tui::backend_available(), "backend_available"), "backend available");
+    return;
+}
+
+fn m_capabilities() -> Unit {
+    let bits = int_of(tess_tui::capability_bits(), "capability_bits");
+    assert(bits >= 7, "capability bits");
+    return;
+}
+
+fn m_supports_windows() -> Unit {
+    assert(bool_of(tess_tui::supports_windows(), "supports_windows"), "supports windows");
+    return;
+}
+
+fn m_supports_controls() -> Unit {
+    assert(bool_of(tess_tui::supports_controls(), "supports_controls"), "supports controls");
+    return;
+}
+
+fn m_supports_layout() -> Unit {
+    assert(bool_of(tess_tui::supports_layout(), "supports_layout"), "supports layout");
+    return;
+}
+
+fn m_supports_loop() -> Unit {
+    let v = bool_of(tess_tui::supports_loop(), "supports_loop");
+    let backend = text_of(tess_tui::backend_name(), "backend_name");
+    let is_gtk = backend == "gtk";
+    if (is_gtk) {
+        assert(v, "gtk supports loop");
+    } else {
+        assert(!v, "win32 loop capability bit off");
+    }
+    return;
+}
+
+fn m_screen_width() -> Unit {
+    assert(int_of(tess_tui::screen_width(), "screen_width") > 0, "screen width");
+    return;
+}
+
+fn m_screen_height() -> Unit {
+    assert(int_of(tess_tui::screen_height(), "screen_height") > 0, "screen height");
+    return;
+}
+
+// ---- 错误判定 ----
+
+fn err_invalid() -> Unit {
+    let kind = "invalid argument";
+    let message = "invalid argument: bad size";
+    assert(bool_of(tess_tui::is_error_kind(&message, &kind), "is_error_kind"), "is_error_kind");
+    assert(bool_of(tess_tui::is_invalid_argument(&message), "is_invalid_argument"), "is_invalid_argument");
+    return;
+}
+
+fn err_parse() -> Unit {
+    let message = "parse error: line 1: unclosed block";
+    assert(bool_of(tess_tui::is_parse_error(&message), "is_parse_error"), "is_parse_error");
+    return;
+}
+
+fn err_platform() -> Unit {
+    let message = "platform error: gtk_init_check failed (code 0)";
+    assert(bool_of(tess_tui::is_platform_error(&message), "is_platform_error"), "is_platform_error");
+    return;
+}
+
+fn err_unsupported() -> Unit {
+    let message = "not supported: create_window is not implemented by this backend";
+    assert(bool_of(tess_tui::is_not_supported(&message), "is_not_supported"), "is_not_supported");
+    return;
+}
+
+fn err_memory() -> Unit {
+    let message = "out of memory: native allocation failed";
+    assert(bool_of(tess_tui::is_out_of_memory(&message), "is_out_of_memory"), "is_out_of_memory");
+    return;
+}
+
+fn err_closed() -> Unit {
+    let message = "closed: scene root is not a valid handle";
+    assert(bool_of(tess_tui::is_closed(&message), "is_closed"), "is_closed");
+    return;
+}
+
+fn err_not_found() -> Unit {
+    let message = "not found: control go";
+    assert(bool_of(tess_tui::is_not_found(&message), "is_not_found"), "is_not_found");
+    return;
+}
+
+fn err_other_kind() -> Unit {
+    let kind = "invalid argument";
+    let message = "win32 error: x";
+    let matched = bool_of(tess_tui::is_error_kind(&message, &kind), "is_error_kind other");
+    assert(!matched, "is_error_kind rejects other");
+    return;
+}
+
+// ---- 颜色与编码 ----
+
+fn h_colorref_red() -> Unit {
+    assert(int_of(tess_tui::colorref(255, 0, 0), "colorref red") == 255, "colorref red");
+    return;
+}
+
+fn h_colorref_green() -> Unit {
+    assert(int_of(tess_tui::colorref(0, 255, 0), "colorref green") == 65280, "colorref green");
+    return;
+}
+
+fn h_colorref_blue() -> Unit {
+    assert(int_of(tess_tui::colorref(0, 0, 255), "colorref blue") == 16711680, "colorref blue");
+    return;
+}
+
+fn h_clamp_low() -> Unit {
+    assert(int_of(tess_tui::clamp_channel(-1), "clamp low") == 0, "clamp low");
+    return;
+}
+
+fn h_clamp_high() -> Unit {
+    assert(int_of(tess_tui::clamp_channel(999), "clamp high") == 255, "clamp high");
+    return;
+}
+
+fn h_utf16_length() -> Unit {
+    let chinese = "你好";
+    assert(int_of(tess_tui::utf16_length(&chinese), "utf16_length") == 2, "utf16 length");
+    return;
+}
+
+// ---- 统一 UI 语法 ----
+
+fn s_node_codes() -> Unit {
+    let lit_1 = "panel";
+    let panel = int_of(tess_tui::node_code(&lit_1), "node_code panel");
+    let lit_2 = "col";
+    let col = int_of(tess_tui::node_code(&lit_2), "node_code col");
+    let lit_3 = "slider";
+    let unknown = int_of(tess_tui::node_code(&lit_3), "node_code slider");
+    assert(panel == 1, "panel code");
+    assert(col == 2, "col code");
+    assert(unknown == 0, "unknown node code");
+    return;
+}
+
+fn s_node_keywords() -> Unit {
+    let lit_1 = "panel";
+    let panel = int_of(tess_tui::node_code(&lit_1), "node_code panel");
+    let lit_2 = "slider";
+    let unknown = int_of(tess_tui::node_code(&lit_2), "node_code slider");
+    let keyword = text_of(tess_tui::node_keyword(panel), "node_keyword");
+    let empty = text_of(tess_tui::node_keyword(unknown), "node_keyword empty");
+    assert(keyword == "panel", "panel keyword");
+    assert(empty == "", "unknown keyword is empty");
+    return;
+}
+
+fn s_scene_check() -> Unit {
+    let text = scene_text();
+    let count = int_of(tess_tui::scene_check(&text), "scene_check");
+    assert(count == 6, "scene_check node count");
+    return;
+}
+
+fn s_scene_count_button() -> Unit {
+    let text = scene_text();
+    let lit_1 = "button";
+    let n = int_of(tess_tui::scene_count(&text, &lit_1), "scene_count");
+    assert(n == 1, "scene_count button");
+    return;
+}
+
+fn s_scene_count_label() -> Unit {
+    let text = scene_text();
+    let lit_1 = "label";
+    let n = int_of(tess_tui::scene_count(&text, &lit_1), "scene_count");
+    assert(n == 1, "scene_count label");
+    return;
+}
+
+fn s_scene_find_title() -> Unit {
+    let text = scene_text();
+    let lit_1 = "title";
+    let title = text_of(tess_tui::scene_find_text(&text, &lit_1), "scene_find_text");
+    assert(title == "标题文本", "scene_find_text title");
+    return;
+}
+
+fn s_scene_find_submit() -> Unit {
+    let text = scene_text();
+    let lit_1 = "submit";
+    let submit = text_of(tess_tui::scene_find_text(&text, &lit_1), "scene_find_text");
+    assert(submit == "确定", "scene_find_text submit");
+    return;
+}
+
+fn s_scene_structure() -> Unit {
+    let text = scene_text();
+    let n = int_of(tess_tui::scene_structure_ok(&text), "scene_structure_ok");
+    assert(n == 6, "scene_structure_ok count");
+    return;
+}
+
+fn e_scene_unclosed() -> Unit {
+    let text = "panel main {" + nl() + "  label title " + q("hi");
+    let result = tess_tui::scene_check(&text);
+    assert(result.is_err(), "unclosed scene fails");
+    let fault = result.unwrap_err();
+    let message = fault.message;
+    assert(bool_of(tess_tui::is_parse_error(&message), "unclosed kind"), "unclosed is parse error");
+    return;
+}
+
+fn e_node_keyword_unknown() -> Unit {
+    let text = "panel main { }";
+    let lit_1 = "slider";
+    let result = tess_tui::scene_count(&text, &lit_1);
+    assert(result.is_err(), "unknown node keyword rejected");
+    let fault = result.unwrap_err();
+    let message = fault.message;
+    assert(bool_of(tess_tui::is_invalid_argument(&message), "unknown kind"), "unknown node is invalid argument");
+    return;
+}
+
+fn e_scene_find_missing() -> Unit {
+    let text = "panel main { }";
+    let lit_1 = "nope";
+    let result = tess_tui::scene_find_text(&text, &lit_1);
+    assert(result.is_err(), "missing node fails");
+    let fault = result.unwrap_err();
+    let message = fault.message;
+    assert(bool_of(tess_tui::is_not_found(&message), "missing kind"), "missing node is not found");
+    return;
+}
+
+fn e_scene_not_panel() -> Unit {
+    let text = "label title " + q("hi");
+    let result = tess_tui::scene_structure_ok(&text);
+    assert(result.is_err(), "scene must start with panel");
+    let fault = result.unwrap_err();
+    let message = fault.message;
+    assert(bool_of(tess_tui::is_invalid_argument(&message), "not panel kind"), "not panel is invalid argument");
+    return;
+}
+
+fn s_scene_verify_win() -> Unit {
+    let text = scene_text();
+    let verified = tess_tui::scene_verify(&text);
+    let backend = text_of(tess_tui::backend_name(), "backend_name");
+    let is_win = backend == "win32";
+    if (is_win) {
+        assert(verified.is_err(), "win32 scene_verify cannot mount");
+        let fault = verified.unwrap_err();
+        let message = fault.message;
+        assert(bool_of(tess_tui::is_not_supported(&message), "win32 mount kind"), "win32 mount not supported");
+    } else {
+        let count = int_of(verified, "scene_verify");
+        assert(count > 0, "gtk scene_verify count");
+    }
+    return;
+}
+
+// ---- 事件循环与通知 ----
+
+fn l_app_init() -> Unit {
+    unit_of(tess_tui::app_init(), "app_init");
+    return;
+}
+
+fn l_poke_zero() -> Unit {
+    let handled = bool_of(tess_tui::poke(false, 0), "poke");
+    assert(!handled, "poke without events returns false");
+    return;
+}
+
+fn l_quit_loop() -> Unit {
+    tess_tui::quit_loop();
+    return;
+}
+
+fn l_notify_empty() -> Unit {
+    let empty = "";
+    let body = "body";
+    let result = tess_tui::notify(&empty, &body);
+    assert(result.is_err(), "notify rejects empty title");
+    let fault = result.unwrap_err();
+    let message = fault.message;
+    let kind = "invalid argument";
+    assert(bool_of(tess_tui::is_error_kind(&message, &kind), "notify kind"), "notify empty title kind");
+    return;
+}
+
+fn main() -> Result<Unit, Error> {
+    m_package_name();
+    m_package_version();
+    m_package_platform();
+    m_backend_name();
+    m_host_windows();
+    m_available();
+    m_capabilities();
+    m_supports_windows();
+    m_supports_controls();
+    m_supports_layout();
+    m_supports_loop();
+    m_screen_width();
+    m_screen_height();
+    err_invalid();
+    err_parse();
+    err_platform();
+    err_unsupported();
+    err_memory();
+    err_closed();
+    err_not_found();
+    err_other_kind();
+    h_colorref_red();
+    h_colorref_green();
+    h_colorref_blue();
+    h_clamp_low();
+    h_clamp_high();
+    h_utf16_length();
+    s_node_codes();
+    s_node_keywords();
+    s_scene_check();
+    s_scene_count_button();
+    s_scene_count_label();
+    s_scene_find_title();
+    s_scene_find_submit();
+    s_scene_structure();
+    e_scene_unclosed();
+    e_node_keyword_unknown();
+    e_scene_find_missing();
+    e_scene_not_panel();
+    s_scene_verify_win();
+    l_app_init();
+    l_poke_zero();
+    l_quit_loop();
+    l_notify_empty();
+    print("tui plugin smoke: ok");
+    return ok(());
+}

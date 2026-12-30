@@ -1,8 +1,52 @@
 [package]
-plugins_dir = "~/.tailor/plugins/"
+name = "tess_tui"
+version = "0.1.0"
 
-[plugins.tess_gtk]
-tlb = "tess.gtk/0.1.0/tess.gtk.0.1.0.tlb"
+[lib]
+kind = "cdylib"
+root = "src/tui/tess.tui.tess"
+abi = "c"
+abi-version = 1
 
-[plugins.tess_win32]
-tlb = "tess.win32/0.1.0/tess.win32.0.1.0.tlb"
+[lib.exports]
+package_name = { symbol = "tess_tui_package_name" }
+package_version = { symbol = "tess_tui_package_version" }
+package_platform = { symbol = "tess_tui_package_platform" }
+backend_name = { symbol = "tess_tui_backend_name" }
+is_host_windows = { symbol = "tess_tui_is_host_windows" }
+backend_available = { symbol = "tess_tui_backend_available" }
+capability_bits = { symbol = "tess_tui_capability_bits" }
+supports_windows = { symbol = "tess_tui_supports_windows" }
+supports_controls = { symbol = "tess_tui_supports_controls" }
+supports_layout = { symbol = "tess_tui_supports_layout" }
+supports_loop = { symbol = "tess_tui_supports_loop" }
+screen_width = { symbol = "tess_tui_screen_width" }
+screen_height = { symbol = "tess_tui_screen_height" }
+is_error_kind = { symbol = "tess_tui_is_error_kind" }
+is_invalid_argument = { symbol = "tess_tui_is_invalid_argument" }
+is_parse_error = { symbol = "tess_tui_is_parse_error" }
+is_platform_error = { symbol = "tess_tui_is_platform_error" }
+is_not_supported = { symbol = "tess_tui_is_not_supported" }
+is_out_of_memory = { symbol = "tess_tui_is_out_of_memory" }
+is_closed = { symbol = "tess_tui_is_closed" }
+is_not_found = { symbol = "tess_tui_is_not_found" }
+colorref = { symbol = "tess_tui_colorref" }
+clamp_channel = { symbol = "tess_tui_clamp_channel" }
+utf16_length = { symbol = "tess_tui_utf16_length" }
+node_code = { symbol = "tess_tui_node_code" }
+node_keyword = { symbol = "tess_tui_node_keyword" }
+scene_check = { symbol = "tess_tui_scene_check" }
+scene_count = { symbol = "tess_tui_scene_count" }
+scene_find_text = { symbol = "tess_tui_scene_find_text" }
+app_init = { symbol = "tess_tui_app_init" }
+poke = { symbol = "tess_tui_poke" }
+quit_loop = { symbol = "tess_tui_quit_loop" }
+notify = { symbol = "tess_tui_notify" }
+scene_structure_ok = { symbol = "tess_tui_scene_structure_ok" }
+scene_verify = { symbol = "tess_tui_scene_verify" }
+
+[build]
+plugin-mode = "static"
+
+[plugins.tess_tui]
+tlb = "dist/tess.tui.0.1.0.tlb"

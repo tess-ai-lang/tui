@@ -1,0 +1,1242 @@
+// Tess.Tui — 纯逻辑层（平台无关，无 extern）
+//
+// 本模块只包含与平台无关的纯逻辑：统一 UI 语法（场景描述块的解析）、控件/属性/事件
+// 枚举与规范化、布局常量、颜色辅助、错误消息构造与判定、UTF-8 ↔ UTF-16 转换、
+// 原生内存读写辅助。不声明任何 extern 符号，可被 tessc test 直接单测。
+//
+// 统一 UI 语法（AI 友好：一份描述、所有平台、零歧义）：
+//   panel main "示例" 480x320 {
+//     col pad=12 gap=8 {
+//       label "标题"
+//       input name placeholder="请输入"
+//       check agree "同意"
+//       button submit "确定"
+//     }
+//   }
+// 说明：
+// - 一行一条指令：节点类型 + 位置参数 + `key=value` 属性 + 可选 `{` 子块；
+// - 字符串字面量支持 `\"`、`\\` 转义，其余字符原样保留；
+// - 节点块用 `}` 结束；缩进无语义；注释符为 `#`（整行或以空白开头的行内注释）；
+// - 未知节点/属性一律返回 `invalid argument: ...` 错误，不猜、不静默忽略。
+
+import std::string;
+
+// ---- 错误类别前缀 ----
+
+pub const KIND_INVALID_ARGUMENT: String = "invalid argument";
+pub const KIND_PARSE: String = "parse error";
+pub const KIND_PLATFORM: String = "platform error";
+pub const KIND_NOT_SUPPORTED: String = "not supported";
+pub const KIND_OUT_OF_MEMORY: String = "out of memory";
+pub const KIND_CLOSED: String = "closed";
+pub const KIND_NOT_FOUND: String = "not found";
+
+// ---- 平台代码 ----
+
+pub const PLATFORM_NONE: Int = 0;
+pub const PLATFORM_WIN32: Int = 1;
+pub const PLATFORM_GTK: Int = 2;
+pub const PLATFORM_MACOS: Int = 3;
+pub const PLATFORM_GPU: Int = 4;
+
+/// 平台代码转标签。
+pub fn platform_tag(code: Int) -> String {
+    if (code == PLATFORM_WIN32) {
+        return "win32";
+    }
+    if (code == PLATFORM_GTK) {
+        return "gtk";
+    }
+    if (code == PLATFORM_MACOS) {
+        return "macos";
+    }
+    if (code == PLATFORM_GPU) {
+        return "gpu";
+    }
+    return "none";
+}
+
+/// 平台标签转代码；未知返回 `PLATFORM_NONE`。
+pub fn platform_code(tag: &String) -> Int {
+    let name = tag.to_string();
+    if (name == "win32") {
+        return PLATFORM_WIN32;
+    }
+    if (name == "gtk") {
+        return PLATFORM_GTK;
+    }
+    if (name == "macos") {
+        return PLATFORM_MACOS;
+    }
+    if (name == "gpu") {
+        return PLATFORM_GPU;
+    }
+    return PLATFORM_NONE;
+}
+
+// ---- 统一 UI 语法：节点种类 ----
+
+pub const NODE_NONE: Int = 0;
+pub const NODE_PANEL: Int = 1;
+pub const NODE_COL: Int = 2;
+pub const NODE_ROW: Int = 3;
+pub const NODE_LABEL: Int = 4;
+pub const NODE_BUTTON: Int = 5;
+pub const NODE_INPUT: Int = 6;
+pub const NODE_CHECK: Int = 7;
+pub const NODE_TEXT: Int = 8;
+pub const NODE_SPACE: Int = 9;
+
+/// 节点关键字 → 节点代码；未知返回 `NODE_NONE`。
+pub fn node_code(keyword: &String) -> Int {
+    let word = keyword.to_string();
+    if (word == "panel") {
+        return NODE_PANEL;
+    }
+    if (word == "col") {
+        return NODE_COL;
+    }
+    if (word == "row") {
+        return NODE_ROW;
+    }
+    if (word == "label") {
+        return NODE_LABEL;
+    }
+    if (word == "button") {
+        return NODE_BUTTON;
+    }
+    if (word == "input") {
+        return NODE_INPUT;
+    }
+    if (word == "check") {
+        return NODE_CHECK;
+    }
+    if (word == "text") {
+        return NODE_TEXT;
+    }
+    if (word == "space") {
+        return NODE_SPACE;
+    }
+    return NODE_NONE;
+}
+
+/// 节点代码 → 节点关键字；未知返回空串。
+pub fn node_keyword(code: Int) -> String {
+    if (code == NODE_PANEL) {
+        return "panel";
+    }
+    if (code == NODE_COL) {
+        return "col";
+    }
+    if (code == NODE_ROW) {
+        return "row";
+    }
+    if (code == NODE_LABEL) {
+        return "label";
+    }
+    if (code == NODE_BUTTON) {
+        return "button";
+    }
+    if (code == NODE_INPUT) {
+        return "input";
+    }
+    if (code == NODE_CHECK) {
+        return "check";
+    }
+    if (code == NODE_TEXT) {
+        return "text";
+    }
+    if (code == NODE_SPACE) {
+        return "space";
+    }
+    return "";
+}
+
+/// 节点是否可带子块（容器节点）。
+pub fn node_is_container(code: Int) -> Bool {
+    return code == NODE_PANEL || code == NODE_COL || code == NODE_ROW;
+}
+
+/// 节点是否产生可交互控件（可带 `name`，可对应事件）。
+pub fn node_is_interactive(code: Int) -> Bool {
+    return code == NODE_BUTTON || code == NODE_INPUT || code == NODE_CHECK;
+}
+
+// ---- 统一 UI 语法：属性名 ----
+
+pub const ATTR_UNKNOWN: Int = 0;
+pub const ATTR_ID: Int = 1;
+pub const ATTR_TEXT: Int = 2;
+pub const ATTR_NAME: Int = 3;
+pub const ATTR_PLACEHOLDER: Int = 4;
+pub const ATTR_VALUE: Int = 5;
+pub const ATTR_CHECKED: Int = 6;
+pub const ATTR_PAD: Int = 7;
+pub const ATTR_GAP: Int = 8;
+pub const ATTR_WIDTH: Int = 9;
+pub const ATTR_HEIGHT: Int = 10;
+pub const ATTR_VISIBLE: Int = 11;
+pub const ATTR_ENABLED: Int = 12;
+pub const ATTR_ALIGN: Int = 13;
+
+/// 属性名 → 属性代码；未知返回 `ATTR_UNKNOWN`。
+pub fn attr_code(keyword: &String) -> Int {
+    let word = keyword.to_string();
+    if (word == "id") {
+        return ATTR_ID;
+    }
+    if (word == "text") {
+        return ATTR_TEXT;
+    }
+    if (word == "name") {
+        return ATTR_NAME;
+    }
+    if (word == "placeholder") {
+        return ATTR_PLACEHOLDER;
+    }
+    if (word == "value") {
+        return ATTR_VALUE;
+    }
+    if (word == "checked") {
+        return ATTR_CHECKED;
+    }
+    if (word == "pad") {
+        return ATTR_PAD;
+    }
+    if (word == "gap") {
+        return ATTR_GAP;
+    }
+    if (word == "width") {
+        return ATTR_WIDTH;
+    }
+    if (word == "height") {
+        return ATTR_HEIGHT;
+    }
+    if (word == "visible") {
+        return ATTR_VISIBLE;
+    }
+    if (word == "enabled") {
+        return ATTR_ENABLED;
+    }
+    if (word == "align") {
+        return ATTR_ALIGN;
+    }
+    return ATTR_UNKNOWN;
+}
+
+// ---- 统一 UI 语法：解析结果 ----
+
+/// 一个 UI 节点（场景描述块中的一行指令）。
+pub struct UiNode {
+    pub var kind: Int,
+    pub var text: String,
+    pub var name: String,
+    pub var placeholder: String,
+    pub var value: String,
+    pub var checked: Bool,
+    pub var pad: Int,
+    pub var gap: Int,
+    pub var width: Int,
+    pub var height: Int,
+    pub var visible: Bool,
+    pub var enabled: Bool,
+    pub var align: String,
+    pub var depth: Int,
+}
+
+/// 解析后的 UI 场景（有序节点表）。
+pub struct UiScene {
+    pub var nodes: [UiNode],
+}
+
+/// 空节点（默认值）。
+pub fn node_new(kind: Int) -> UiNode {
+    let node = UiNode {
+        kind: kind,
+        text: "",
+        name: "",
+        placeholder: "",
+        value: "",
+        checked: false,
+        pad: 0,
+        gap: 0,
+        width: 0,
+        height: 0,
+        visible: true,
+        enabled: true,
+        align: "",
+        depth: 0,
+    };
+    return node;
+}
+
+/// 空场景。
+pub fn scene_new() -> UiScene {
+    let empty: [UiNode] = [];
+    let scene = UiScene {
+        nodes: empty
+    };
+    return scene;
+}
+
+// ---- 错误消息 ----
+
+/// 构造带统一类别前缀的错误消息：`{kind}: {detail}`。
+pub fn error_message(kind: String, detail: String) -> String {
+    return kind + ": " + detail;
+}
+
+/// 参数非法错误消息。
+pub fn invalid_argument_message(detail: String) -> String {
+    return error_message("invalid argument", detail);
+}
+
+/// 场景语法错误消息（带行列）。
+pub fn parse_message(line: Int, detail: String) -> String {
+    return error_message("parse error", format("line {}: {}", line, detail));
+}
+
+/// 平台调用失败错误消息。
+pub fn platform_message(api: String, code: Int) -> String {
+    return error_message("platform error", format("{} failed (code {})", api, code));
+}
+
+/// 平台不支持错误消息。
+pub fn not_supported_message(api: String) -> String {
+    return error_message("not supported", api + " is not implemented by this backend");
+}
+
+/// 原生内存分配失败错误消息。
+pub fn out_of_memory_message() -> String {
+    return error_message("out of memory", "native allocation failed");
+}
+
+/// 句柄已失效错误消息。
+pub fn closed_message(label: String) -> String {
+    return error_message("closed", label + " is not a valid handle");
+}
+
+/// 控件名未找到错误消息。
+pub fn not_found_message(label: String) -> String {
+    return error_message("not found", label);
+}
+
+// ---- 错误判定 ----
+
+/// 消息是否带有指定类别前缀（`{kind}: `）。
+pub fn is_error_kind(message: &String, kind: &String) -> Bool {
+    let prefix_len = kind.len();
+    if (message.len() < prefix_len + 2) {
+        return false;
+    }
+    let prefix = kind.to_string();
+    if (!message.starts_with(prefix)) {
+        return false;
+    }
+    let local = message.to_string();
+    return string::byte_at(local, prefix_len) == 58 && string::byte_at(local, prefix_len + 1) == 32;
+}
+
+/// 是否为参数非法错误。
+pub fn is_invalid_argument(message: &String) -> Bool {
+    let kind = "invalid argument";
+    return is_error_kind(message, &kind);
+}
+
+/// 是否为场景语法错误。
+pub fn is_parse_error(message: &String) -> Bool {
+    let kind = "parse error";
+    return is_error_kind(message, &kind);
+}
+
+/// 是否为平台调用失败错误。
+pub fn is_platform_error(message: &String) -> Bool {
+    let kind = "platform error";
+    return is_error_kind(message, &kind);
+}
+
+/// 是否为平台不支持错误。
+pub fn is_not_supported(message: &String) -> Bool {
+    let kind = "not supported";
+    return is_error_kind(message, &kind);
+}
+
+/// 是否为内存分配失败错误。
+pub fn is_out_of_memory(message: &String) -> Bool {
+    let kind = "out of memory";
+    return is_error_kind(message, &kind);
+}
+
+/// 是否为句柄失效错误。
+pub fn is_closed(message: &String) -> Bool {
+    let kind = "closed";
+    return is_error_kind(message, &kind);
+}
+
+/// 是否为未找到错误。
+pub fn is_not_found(message: &String) -> Bool {
+    let kind = "not found";
+    return is_error_kind(message, &kind);
+}
+
+// ---- 数值与颜色 ----
+
+/// 将 C `int`（32 位有符号）返回值还原为有符号 Int。
+/// Windows x64 下 32 位返回值只保证 EAX，高 32 位被清零，-1 会变成 4294967295。
+pub fn sign_extend_i32(value: Int) -> Int {
+    let low = value & 0xFFFFFFFF;
+    if ((low & 0x80000000) != 0) {
+        return low - 0x100000000;
+    }
+    return low;
+}
+
+/// 构造 Win32 COLORREF（0x00BBGGRR），各通道按低 8 位取值。
+pub fn colorref(red: Int, green: Int, blue: Int) -> Int {
+    return ((red & 0xFF) | ((green & 0xFF) << 8) | ((blue & 0xFF) << 16));
+}
+
+/// 通道值裁剪到 0..255。
+pub fn clamp_channel(value: Int) -> Int {
+    if (value < 0) {
+        return 0;
+    }
+    if (value > 255) {
+        return 255;
+    }
+    return value;
+}
+
+// ---- 布局常量 ----
+
+pub const DEFAULT_WIDTH: Int = 480;
+pub const DEFAULT_HEIGHT: Int = 320;
+pub const DEFAULT_PAD: Int = 0;
+pub const DEFAULT_GAP: Int = 0;
+pub const DEFAULT_CONTROL_HEIGHT: Int = 24;
+pub const DEFAULT_INPUT_WIDTH: Int = 200;
+pub const DEFAULT_PAD_FALLBACK: Int = 8;
+
+// ---- 统一 UI 语法：字符串扫描 ----
+
+/// 取字符串的字节切片 [start, end)；越界自动裁剪（只做下标钳制，不做编码校验）。
+pub fn byte_slice(text: &String, start: Int, end: Int) -> String {
+    let source = text.to_string();
+    let n = source.len();
+    var from = start;
+    var to = end;
+    if (from < 0) {
+        from = 0;
+    }
+    if (to > n) {
+        to = n;
+    }
+    if (from >= to) {
+        return "";
+    }
+    return string::byte_slice(source, from, to);
+}
+
+/// 在一行文本中从 `start` 开始跳过空白，返回首个非空白字节下标；无则返回文本长度。
+pub fn skip_spaces(text: &String, start: Int) -> Int {
+    let source = text.to_string();
+    let n = source.len();
+    var i = start;
+    while (i < n) {
+        let b = string::byte_at(source, i);
+        if (b != 32 && b != 9) {
+            return i;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+/// 从 `start` 读取一个裸词（非空白、非 `=`、非 `{`、非 `}`），返回其结束下标。
+pub fn scan_word(text: &String, start: Int) -> Int {
+    let source = text.to_string();
+    let n = source.len();
+    var i = start;
+    while (i < n) {
+        let b = string::byte_at(source, i);
+        if (b == 32 || b == 9 || b == 61 || b == 123 || b == 125 || b == 34) {
+            return i;
+        }
+        i += 1;
+    }
+    return n;
+}
+
+/// 从 `start`（必须指向 `"`）读取一个带引号字符串，返回 `(内容, 结束下标)`；
+/// 未闭合时结束下标为 `-1`。该函数返回定长数组 `[String, Int]` 不合法，
+/// 因此拆为两个函数：`scan_string_end` 与 `scan_string_text`。
+pub fn scan_string_end(text: &String, start: Int) -> Int {
+    let n = text.len();
+    if (start >= n) {
+        return -1;
+    }
+    let opening = byte_slice(text, start, start + 1);
+    if (opening != "\"") {
+        return -1;
+    }
+    var pos = start + 1;
+    var result = -1;
+    var open = true;
+    while (pos < n && open) {
+        let ch = byte_slice(text, pos, pos + 1);
+        if (ch == "\\") {
+            pos += 2;
+        } else if (ch == "\"") {
+            result = pos + 1;
+            open = false;
+        } else {
+            pos += 1;
+        }
+    }
+    return result;
+}
+
+/// 读取 `start`（指向 `"`）到 `end`（指向闭合 `"` 之后）之间的字符串内容并解转义。
+pub fn scan_string_text(text: &String, start: Int, end: Int) -> String {
+    let source = text.to_string();
+    var bytes: [UInt8] = [];
+    var i = start + 1;
+    let limit = end - 1;
+    while (i < limit) {
+        let b = string::byte_at(source, i);
+        if (b == 92 && i + 1 < limit) {
+            let next = string::byte_at(source, i + 1);
+            bytes.push(escape_byte(next));
+            i += 2;
+            continue;
+        }
+        bytes.push(b as UInt8);
+        i += 1;
+    }
+    return bytes_to_string(&bytes);
+}
+
+/// 转义序列的第二个字节 → 实际字节（n→换行、t→制表、引号与反斜杠原样，其余原样）。
+pub fn escape_byte(code: Int) -> UInt8 {
+    if (code == 110) {
+        return 10 as UInt8;
+    }
+    if (code == 116) {
+        return 9 as UInt8;
+    }
+    return code as UInt8;
+}
+
+/// 解析布尔属性值：`true` / `false`；其它返回 `none`。
+pub fn parse_bool(text: &String) -> Bool? {
+    let word = text.to_string();
+    if (word == "true") {
+        return some(true);
+    }
+    if (word == "false") {
+        return some(false);
+    }
+    return none;
+}
+
+/// 解析尺寸属性值：`480` 或 `480x320`，返回 `(宽, 高)`；非法返回 `none`。
+pub fn parse_size(text: &String) -> Option<[Int]> {
+    let word = text.to_string();
+    let parts = word.split("x");
+    if (parts.len() == 1) {
+        match (parts[0].trim().parse_int()) {
+            case some(v) => {
+                if (v <= 0) {
+                    return none;
+                }
+                let out: [Int] = [v, 0];
+                return some(out);
+            }
+            case none => {
+                return none;
+            }
+        }
+    }
+    if (parts.len() != 2) {
+        return none;
+    }
+    match (parts[0].trim().parse_int()) {
+        case some(w) => {
+            match (parts[1].trim().parse_int()) {
+                case some(h) => {
+                    if (w <= 0 || h <= 0) {
+                        return none;
+                    }
+                    let out: [Int] = [w, h];
+                    return some(out);
+                }
+                case none => {
+                    return none;
+                }
+            }
+        }
+        case none => {
+            return none;
+        }
+    }
+}
+
+// ---- 统一 UI 语法：解析 ----
+
+/// 把一行指令解析为一个节点，`depth` 为该节点的嵌套深度。
+/// 返回 `Result<UiNode, Error>`；未知节点/属性/非法属性值报 `invalid argument`。
+pub fn parse_line(line: &String, line_no: Int, depth: Int) -> Result<UiNode, Error> {
+    let text = line.trim();
+    if (text.len() == 0) {
+        return err(Error::new(parse_message(line_no, "empty line")));
+    }
+    if (text.starts_with("#")) {
+        return err(Error::new(parse_message(line_no, "comment is not a node")));
+    }
+    let word_end = scan_word(&text, 0);
+    let keyword = byte_slice(&text, 0, word_end);
+    let code = node_code(&keyword);
+    if (code == NODE_NONE) {
+        return err(Error::new(parse_message(line_no, "unknown node keyword")));
+    }
+    var node = node_new(code);
+    node.depth = depth;
+    var position = 0;
+    var cursor = skip_spaces(&text, word_end);
+    let n = text.len();
+    var scanning = true;
+    while (scanning && cursor < n) {
+        let b = string::byte_at(text, cursor);
+        if (b == 125 || b == 123) {
+            scanning = false;
+        } else {
+            let step = parse_argument(node, position, &text, cursor, line_no);
+            match (step) {
+                case err(e) => {
+                    return err(e);
+                }
+                case ok(moved) => {
+                    node = moved.node;
+                    position = moved.position;
+                    cursor = skip_spaces(&text, moved.next);
+                }
+            }
+        }
+    }
+    return ok(node);
+}
+/// 解析行内下一个参数（位置参数或 key=value 属性），返回携带新节点的扫描步。
+pub fn parse_argument(node: UiNode, position: Int, text: &String, start: Int, line_no: Int) -> Result<ArgStep, Error> {
+    let n = text.len();
+    let first = byte_slice(text, start, start + 1);
+    if (first == "\"") {
+        let close = scan_string_end(text, start);
+        if (close < 0) {
+            return err(Error::new(parse_message(line_no, "unterminated string argument")));
+        }
+        let value = scan_string_text(text, start, close);
+        let applied = apply_position(node, position, value, line_no);
+        match (applied) {
+            case err(e) => {
+                return err(e);
+            }
+            case ok(moved) => {
+                return ok(next_step(moved, close, position));
+            }
+        }
+    }
+    let key_end = scan_word(text, start);
+    if (key_end == start) {
+        return err(Error::new(parse_message(line_no, "unexpected token")));
+    }
+    let token = byte_slice(text, start, key_end);
+    if (has_equals(text, key_end)) {
+        let value_start = skip_spaces(text, key_end + 1);
+        var value_text = "";
+        var value_end = value_start;
+        let value_first = byte_slice(text, value_start, value_start + 1);
+        if (value_start < n && value_first == "\"") {
+            let close = scan_string_end(text, value_start);
+            if (close < 0) {
+                return err(Error::new(parse_message(line_no, "unterminated string value")));
+            }
+            value_text = scan_string_text(text, value_start, close);
+            value_end = close;
+        } else {
+            value_end = scan_word(text, value_start);
+            value_text = byte_slice(text, value_start, value_end);
+        }
+        let attr = attr_code(&token);
+        if (attr == ATTR_UNKNOWN) {
+            return err(Error::new(parse_message(line_no, "unknown attribute")));
+        }
+        let applied = apply_attr(node, attr, value_text, line_no);
+        match (applied) {
+            case err(e) => {
+                return err(e);
+            }
+            case ok(moved) => {
+                return ok(pass_step(moved, value_end, position));
+            }
+        }
+    }
+    let applied = apply_position(node, position, token, line_no);
+    match (applied) {
+        case err(e) => {
+            return err(e);
+        }
+        case ok(moved) => {
+            return ok(next_step(moved, key_end, position));
+        }
+    }
+}
+/// 一个参数扫描步的结果：解析后的节点、下一个扫描位置与新的位置参数序号。
+pub struct ArgStep {
+    pub var node: UiNode,
+    pub var next: Int,
+    pub var position: Int,
+}
+
+/// 构造属性（位置序号不变）的扫描步。
+pub fn pass_step(node: UiNode, next: Int, position: Int) -> ArgStep {
+    let step = ArgStep {
+        node: node,
+        next: next,
+        position: position
+    };
+    return step;
+}
+
+/// 构造位置参数（位置序号 +1）的扫描步。
+pub fn next_step(node: UiNode, next: Int, position: Int) -> ArgStep {
+    let step = ArgStep {
+        node: node,
+        next: next,
+        position: position + 1
+    };
+    return step;
+}
+pub fn apply_position(node: UiNode, position: Int, token: String, line_no: Int) -> Result<UiNode, Error> {
+    var out = node;
+    let kind = out.kind;
+    var handled = false;
+    if (position == 0) {
+        handled = true;
+        out.name = token;
+    }
+    if (position == 1) {
+        handled = true;
+        out.text = token;
+    }
+    if (position == 2) {
+        handled = true;
+        let parsed = parse_size(&token);
+        match (parsed) {
+            case some(size) => {
+                out.width = size[0];
+                out.height = size[1];
+            }
+            case none => {
+                return err(Error::new(parse_message(line_no, "invalid size attribute")));
+            }
+        }
+    }
+    if (!handled) {
+        return err(Error::new(parse_message(line_no, "unexpected extra argument")));
+    }
+    return ok(out);
+}
+/// 应用一个 `key=value` 属性。
+pub fn apply_attr(node: UiNode, attr: Int, value: String, line_no: Int) -> Result<UiNode, Error> {
+    var out = node;
+    if (attr == ATTR_ID) {
+        return err(Error::new(parse_message(line_no, "id is not a supported attribute")));
+    }
+    if (attr == ATTR_TEXT) {
+        out.text = value;
+        return ok(out);
+    }
+    if (attr == ATTR_NAME) {
+        out.name = value;
+        return ok(out);
+    }
+    if (attr == ATTR_PLACEHOLDER) {
+        out.placeholder = value;
+        return ok(out);
+    }
+    if (attr == ATTR_VALUE) {
+        out.value = value;
+        return ok(out);
+    }
+    if (attr == ATTR_CHECKED) {
+        let parsed = parse_bool(&value);
+        match (parsed) {
+            case some(v) => {
+                out.checked = v;
+                return ok(out);
+            }
+            case none => {
+                return err(Error::new(parse_message(line_no, "checked expects true or false")));
+            }
+        }
+    }
+    if (attr == ATTR_VISIBLE) {
+        let parsed = parse_bool(&value);
+        match (parsed) {
+            case some(v) => {
+                out.visible = v;
+                return ok(out);
+            }
+            case none => {
+                return err(Error::new(parse_message(line_no, "visible expects true or false")));
+            }
+        }
+    }
+    if (attr == ATTR_ENABLED) {
+        let parsed = parse_bool(&value);
+        match (parsed) {
+            case some(v) => {
+                out.enabled = v;
+                return ok(out);
+            }
+            case none => {
+                return err(Error::new(parse_message(line_no, "enabled expects true or false")));
+            }
+        }
+    }
+    if (attr == ATTR_ALIGN) {
+        if (value != "start" && value != "center" && value != "end") {
+            return err(Error::new(parse_message(line_no, "align expects start, center or end")));
+        }
+        out.align = value;
+        return ok(out);
+    }
+    if (attr == ATTR_PAD || attr == ATTR_GAP || attr == ATTR_WIDTH || attr == ATTR_HEIGHT) {
+        let parsed = value.parse_int();
+        match (parsed) {
+            case some(v) => {
+                if (v < 0) {
+                    return err(Error::new(parse_message(line_no, "attribute value must be >= 0")));
+                }
+                if (attr == ATTR_PAD) {
+                    out.pad = v;
+                } else if (attr == ATTR_GAP) {
+                    out.gap = v;
+                } else if (attr == ATTR_WIDTH) {
+                    out.width = v;
+                } else {
+                    out.height = v;
+                }
+                return ok(out);
+            }
+            case none => {
+                return err(Error::new(parse_message(line_no, "attribute value is not an integer")));
+            }
+        }
+    }
+    return err(Error::new(parse_message(line_no, "unknown attribute")));
+}
+/// 解析整段场景文本，返回有序节点表（含 `depth`）。
+pub fn parse_scene(text: &String) -> Result<UiScene, Error> {
+    let source = text.to_string();
+    let lines = source.split("\n");
+    var nodes: [UiNode] = [];
+    var depth = 0;
+    var line_no = 0;
+    for (raw in lines) {
+        line_no += 1;
+        let line = raw.trim();
+        if (line.len() == 0) {
+            continue;
+        }
+        if (line.starts_with("#")) {
+            continue;
+        }
+        if (line == "}") {
+            if (depth == 0) {
+                return err(Error::new(parse_message(line_no, "unexpected closing brace")));
+            }
+            depth -= 1;
+            continue;
+        }
+        let opens = line.ends_with("{");
+        var body = line;
+        if (opens) {
+            body = byte_slice(&line, 0, line.len() - 1);
+        }
+        let parsed = parse_line(&body, line_no, depth);
+        match (parsed) {
+            case err(e) => {
+                return err(e);
+            }
+            case ok(node) => {
+                if (opens) {
+                    if (!node_is_container(node.kind)) {
+                        return err(Error::new(parse_message(line_no, "node cannot contain children")));
+                    }
+                    nodes.push(node);
+                    depth += 1;
+                } else {
+                    nodes.push(node);
+                }
+            }
+        }
+    }
+    if (depth != 0) {
+        return err(Error::new(parse_message(line_no, "unclosed block")));
+    }
+    let scene = UiScene {
+        nodes: nodes
+    };
+    return ok(scene);
+}
+
+/// 场景节点个数。
+pub fn scene_len(scene: &UiScene) -> Int {
+    return scene.nodes.len();
+}
+
+/// 场景中第 `index` 个节点（越界返回 `none`）。
+pub fn scene_node(scene: &UiScene, index: Int) -> UiNode? {
+    if (index < 0) {
+        return none;
+    }
+    return scene.nodes.get(index);
+}
+
+/// 统计场景中指定节点代码的个数。
+pub fn scene_count_kind(scene: &UiScene, kind: Int) -> Int {
+    var total = 0;
+    for (node in scene.nodes) {
+        if (node.kind == kind) {
+            total += 1;
+        }
+    }
+    return total;
+}
+
+/// 按控件名查找节点（未找到返回 `none`）。
+pub fn scene_find(scene: &UiScene, name: &String) -> UiNode? {
+    let target = name.to_string();
+    for (node in scene.nodes) {
+        if (node.name == target) {
+            return some(node);
+        }
+    }
+    return none;
+}
+
+// ---- 原生内存辅助（unsafe 内建封装，尽量小的 unsafe 块） ----
+
+/// 读取原生内存中的一个无符号字节。
+pub fn load_u8_at(ptr: Int, offset: Int) -> Int {
+    var value: Int = 0;
+    unsafe {
+        value = load_u8(ptr + offset);
+    };
+    return value & 0xFF;
+}
+
+/// 写入原生内存中的一个字节（只保留低 8 位）。
+pub fn store_u8_at(ptr: Int, offset: Int, value: Int) -> Unit {
+    unsafe {
+        store_u8(ptr + offset, value & 0xFF);
+    };
+    return;
+}
+
+/// 读取 8 字节指针/整数（小端宿主 x86-64）。
+pub fn load_ptr(ptr: Int, offset: Int) -> Int {
+    var value: Int = 0;
+    unsafe {
+        value = load_i64(ptr + offset);
+    };
+    return value;
+}
+
+/// 写入 8 字节指针/整数。
+pub fn store_ptr(ptr: Int, offset: Int, value: Int) -> Unit {
+    unsafe {
+        store_i64(ptr + offset, value);
+    };
+    return;
+}
+
+/// 读取 16 位小端整数。
+pub fn load_u16_le(ptr: Int, offset: Int) -> Int {
+    return load_u8_at(ptr, offset) | (load_u8_at(ptr, offset + 1) << 8);
+}
+
+/// 写入 16 位小端整数。
+pub fn store_u16_le(ptr: Int, offset: Int, value: Int) -> Unit {
+    store_u8_at(ptr, offset, value & 0xFF);
+    store_u8_at(ptr, offset + 1, (value >> 8) & 0xFF);
+    return;
+}
+
+/// 读取 32 位小端整数。
+pub fn load_u32_le(ptr: Int, offset: Int) -> Int {
+    return load_u8_at(ptr, offset) | (load_u8_at(ptr, offset + 1) << 8) | (load_u8_at(ptr, offset + 2) << 16) | (load_u8_at(ptr, offset + 3) << 24);
+}
+
+/// 写入 32 位小端整数。
+pub fn store_u32_le(ptr: Int, offset: Int, value: Int) -> Unit {
+    store_u8_at(ptr, offset, value & 0xFF);
+    store_u8_at(ptr, offset + 1, (value >> 8) & 0xFF);
+    store_u8_at(ptr, offset + 2, (value >> 16) & 0xFF);
+    store_u8_at(ptr, offset + 3, (value >> 24) & 0xFF);
+    return;
+}
+
+/// 将原生缓冲区清零（`memset(ptr, 0, size)`）。
+pub fn mem_zero(ptr: Int, size: Int) -> Unit {
+    if (size <= 0) {
+        return;
+    }
+    unsafe {
+        memset(ptr, 0, size);
+    };
+    return;
+}
+
+/// 将 UTF-16 码元数组以 NUL 终止形式写入原生缓冲，返回码元个数（不含 NUL）。
+pub fn write_utf16_cstr(ptr: Int, units: &[UInt16]) -> Int {
+    let n = units.len();
+    var i = 0;
+    while (i < n) {
+        store_u16_le(ptr, i * 2, units[i] as Int);
+        i += 1;
+    }
+    store_u16_le(ptr, n * 2, 0);
+    return n;
+}
+
+/// 从 NUL 终止的 UTF-16 原生缓冲读取最多 `max_units` 个码元并解码为 UTF-8 字符串。
+pub fn read_utf16_text(ptr: Int, max_units: Int) -> String {
+    var units: [UInt16] = [];
+    var i = 0;
+    var stop = false;
+    while (i < max_units && !stop) {
+        let unit = load_u16_le(ptr, i * 2);
+        if (unit == 0) {
+            stop = true;
+        } else {
+            units.push(unit as UInt16);
+            i += 1;
+        }
+    }
+    return utf16_to_utf8(&units);
+}
+
+// ---- UTF-8 ↔ UTF-16 ----
+
+/// 计算字符串编码为 UTF-16 后所需的码元个数（不含 NUL 终止符）。
+pub fn utf16_length(text: &String) -> Int {
+    let units = utf8_to_utf16(text.to_string());
+    return units.len();
+}
+
+/// 将 UTF-8 字符串解码为 UTF-16 码元数组；非法序列替换为 U+FFFD，辅助平面字符拆为代理对。
+pub fn utf8_to_utf16(text: String) -> [UInt16] {
+    var out: [UInt16] = [];
+    let n = text.len();
+    var i = 0;
+    while (i < n) {
+        let b0 = string::byte_at(text, i);
+        var need = 1;
+        var cp = b0;
+        if (b0 < 0x80) {
+            need = 1;
+            cp = b0;
+        } else if (b0 >= 0xF0 && b0 <= 0xF7) {
+            need = 4;
+            cp = b0 & 0x07;
+        } else if (b0 >= 0xE0) {
+            need = 3;
+            cp = b0 & 0x0F;
+        } else if (b0 >= 0xC0) {
+            need = 2;
+            cp = b0 & 0x1F;
+        } else {
+            need = 1;
+            cp = 0xFFFD;
+        }
+        var valid = true;
+        if (i + need > n) {
+            valid = false;
+        }
+        if (valid && need > 1) {
+            var k = 1;
+            while (k < need) {
+                let bx = string::byte_at(text, i + k);
+                if ((bx & 0xC0) != 0x80) {
+                    valid = false;
+                    break;
+                }
+                cp = (cp << 6) | (bx & 0x3F);
+                k += 1;
+            }
+        }
+        if (!valid) {
+            need = 1;
+            cp = 0xFFFD;
+        }
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            cp = 0xFFFD;
+        }
+        if (cp >= 0x10000) {
+            let v = cp - 0x10000;
+            let high = 0xD800 + (v >> 10);
+            let low = 0xDC00 + (v & 0x3FF);
+            out.push(high as UInt16);
+            out.push(low as UInt16);
+        } else {
+            out.push(cp as UInt16);
+        }
+        i += need;
+    }
+    return out;
+}
+
+/// 将 UTF-16 码元数组解码为 UTF-8 字符串；孤立代理项与非法码点替换为 U+FFFD。
+pub fn utf16_to_utf8(units: &[UInt16]) -> String {
+    var bytes: [UInt8] = [];
+    let n = units.len();
+    var i = 0;
+    while (i < n) {
+        var cp = units[i] as Int;
+        i += 1;
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+            var low = 0;
+            if (i < n) {
+                low = units[i] as Int;
+            }
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                i += 1;
+            } else {
+                cp = 0xFFFD;
+            }
+        } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+            cp = 0xFFFD;
+        }
+        if (cp < 0x80) {
+            bytes.push(cp as UInt8);
+        } else if (cp < 0x800) {
+            bytes.push((0xC0 | (cp >> 6)) as UInt8);
+            bytes.push((0x80 | (cp & 0x3F)) as UInt8);
+        } else if (cp < 0x10000) {
+            bytes.push((0xE0 | (cp >> 12)) as UInt8);
+            bytes.push((0x80 | ((cp >> 6) & 0x3F)) as UInt8);
+            bytes.push((0x80 | (cp & 0x3F)) as UInt8);
+        } else {
+            bytes.push((0xF0 | (cp >> 18)) as UInt8);
+            bytes.push((0x80 | ((cp >> 12) & 0x3F)) as UInt8);
+            bytes.push((0x80 | ((cp >> 6) & 0x3F)) as UInt8);
+            bytes.push((0x80 | (cp & 0x3F)) as UInt8);
+        }
+    }
+    return bytes_to_string(&bytes);
+}
+
+/// 将字节数组按 UTF-8 解码为字符串；非法字节序列替换为 U+FFFD。
+pub fn bytes_to_string(bytes: &[UInt8]) -> String {
+    var out = "";
+    let n = bytes.len();
+    var i = 0;
+    while (i < n) {
+        let b0 = bytes[i] as Int;
+        var need = 1;
+        var cp = b0;
+        if (b0 < 0x80) {
+            need = 1;
+            cp = b0;
+        } else if (b0 >= 0xF0 && b0 <= 0xF7) {
+            need = 4;
+            cp = b0 & 0x07;
+        } else if (b0 >= 0xE0) {
+            need = 3;
+            cp = b0 & 0x0F;
+        } else if (b0 >= 0xC0) {
+            need = 2;
+            cp = b0 & 0x1F;
+        } else {
+            need = 1;
+            cp = 0xFFFD;
+        }
+        var valid = true;
+        if (i + need > n) {
+            valid = false;
+        }
+        if (valid && need > 1) {
+            var k = 1;
+            while (k < need) {
+                let bx = bytes[i + k] as Int;
+                if ((bx & 0xC0) != 0x80) {
+                    valid = false;
+                    break;
+                }
+                cp = (cp << 6) | (bx & 0x3F);
+                k += 1;
+            }
+        }
+        if (!valid) {
+            need = 1;
+            cp = 0xFFFD;
+        }
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            cp = 0xFFFD;
+        }
+        out = out + format("{}", cp as Char);
+        i += need;
+    }
+    return out;
+}
+
+/// 将字符串按 UTF-8 字节展开为字节数组。
+pub fn string_to_bytes(text: &String) -> [UInt8] {
+    let source = text.to_string();
+    var out: [UInt8] = [];
+    let n = source.len();
+    var i = 0;
+    while (i < n) {
+        let b = string::byte_at(source, i);
+        out.push(b as UInt8);
+        i += 1;
+    }
+    return out;
+}
+
+/// 调试：列出场景全部节点名。
+pub fn debug_names(scene: &UiScene) -> String {
+    var out = "";
+    for (node in scene.nodes) {
+        out = out + "[" + node.name + "]";
+    }
+    return out;
+}
+
+/// 判断 key_end 处是否为等号（越界返回 false）。
+pub fn has_equals(text: &String, key_end: Int) -> Bool {
+    let n = text.len();
+    if (key_end >= n) {
+        return false;
+    }
+    let tail = byte_slice(text, key_end, n);
+    if (tail.starts_with("=")) {
+        return true;
+    }
+    return false;
+}
+
+pub fn byte_at(text: &String, index: Int) -> Int {
+    return string::byte_at(text.to_string(), index);
+}
+
+pub fn is_quote(text: &String, index: Int) -> Bool {
+    let marker = string::byte_at(text.to_string(), index);
+    if (marker == 34) {
+        return true;
+    }
+    return false;
+}

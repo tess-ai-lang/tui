@@ -1,0 +1,213 @@
+// Tess.Tui — 纯逻辑层单元测试（tessc test，直接导入 src/tui/domain.tess）
+//
+// 覆盖：错误消息与前缀判定、平台/节点/属性映射、颜色与编码辅助、原生内存字节序、
+// 统一 UI 语法解析（正向与各类错误路径）。
+// 比较与取字段的动作集中在 tests/tui_test_helpers.tess（隔离 MIR 降级对局部比较/借用的限制）。
+
+import "../src/tui/domain.tess" as d;
+import "tui_test_helpers.tess" as h;
+
+// ---- 错误消息与判定 ----
+
+test "error message prefixes" {
+    let kind_invalid = "invalid argument";
+    let msg = d::invalid_argument_message("bad size");
+    assert(msg == "invalid argument: bad size", "invalid argument message");
+    assert(d::is_invalid_argument(&msg), "is_invalid_argument");
+    assert(h::kind_matches(msg, kind_invalid), "is_error_kind matches");
+    let kind_other = "closed";
+    assert(!h::kind_matches(msg, kind_other), "is_error_kind rejects other kind");
+    let short = "x";
+    assert(!d::is_error_kind(&short, &kind_invalid), "short message is not an error");
+}
+
+test "parse and platform error messages" {
+    let p = d::parse_message(7, "unclosed brace");
+    assert(d::is_parse_error(&p), "is_parse_error");
+    assert(p == "parse error: line 7: unclosed brace", "parse message text");
+    let g = d::platform_message("gtk_init_check", 0);
+    assert(d::is_platform_error(&g), "is_platform_error");
+    assert(g == "platform error: gtk_init_check failed (code 0)", "platform message text");
+    let n = d::not_supported_message("create_window");
+    assert(d::is_not_supported(&n), "is_not_supported");
+    let o = d::out_of_memory_message();
+    assert(d::is_out_of_memory(&o), "is_out_of_memory");
+    let c = d::closed_message("scene root");
+    assert(d::is_closed(&c), "is_closed");
+    let f = d::not_found_message("control go");
+    assert(d::is_not_found(&f), "is_not_found");
+}
+
+// ---- 平台 / 节点 / 属性映射 ----
+
+test "platform code round trip" {
+    let gtk_code = h::platform_of("gtk");
+    let win_code = h::platform_of("win32");
+    assert(h::same(gtk_code, 2), "gtk code");
+    assert(h::same(win_code, 1), "win32 code");
+    assert(h::same_text(h::tag_of(gtk_code), "gtk"), "gtk tag");
+    assert(h::same_text(h::tag_of(win_code), "win32"), "win32 tag");
+    let unknown_code = h::platform_of("beos");
+    assert(h::same(unknown_code, 0), "unknown platform code");
+    assert(h::same_text(h::tag_of(unknown_code), "none"), "none tag");
+}
+
+test "node code and keyword round trip" {
+    let names: [String] = ["panel", "col", "row", "label", "button", "input", "check", "text", "space"];
+    for (name in names) {
+        let code = h::node_of(name);
+        assert(!h::same(code, 0), format("node {} must map", name));
+        assert(h::same_text(h::keyword_of(code), name), format("node {} round trip", name));
+    }
+    let unknown_code = h::node_of("slider");
+    assert(h::same(unknown_code, 0), "unknown node code");
+    assert(h::same_text(h::keyword_of(unknown_code), ""), "unknown node keyword is empty");
+}
+
+test "node capability predicates" {
+    let panel = h::node_of("panel");
+    let col = h::node_of("col");
+    let row = h::node_of("row");
+    let label = h::node_of("label");
+    let button = h::node_of("button");
+    let input = h::node_of("input");
+    let check = h::node_of("check");
+    assert(h::is_container_of(panel), "panel is container");
+    assert(h::is_container_of(col), "col is container");
+    assert(h::is_container_of(row), "row is container");
+    assert(!h::is_container_of(button), "button is not container");
+    assert(h::is_interactive_of(button), "button interactive");
+    assert(h::is_interactive_of(input), "input interactive");
+    assert(h::is_interactive_of(check), "check interactive");
+    assert(!h::is_interactive_of(label), "label is not interactive");
+}
+
+test "attribute codes" {
+    let attrs: [String] = ["id", "text", "name", "placeholder", "value", "checked", "pad", "gap", "width", "height", "visible", "enabled", "align"];
+    for (name in attrs) {
+        let code = h::attr_of(name);
+        assert(!h::same(code, 0), format("attr {} must map", name));
+    }
+    let unknown_code = h::attr_of("color");
+    assert(h::same(unknown_code, 0), "unknown attr");
+}
+
+// ---- 颜色与数值 ----
+
+test "colorref and channel clamp" {
+    assert(h::same(h::color_value(255, 0, 0), 255), "red is low byte");
+    assert(h::same(h::color_value(0, 255, 0), 65280), "green is middle byte");
+    assert(h::same(h::color_value(0, 0, 255), 16711680), "blue is high byte");
+    assert(h::same(h::color_value(1, 2, 3), 197121), "color packs 1,2,3");
+    assert(h::same(h::color_value(300, 0, 0), 44), "channel low 8 bits");
+    assert(h::same(h::clamp_value(-5), 0), "clamp low");
+    assert(h::same(h::clamp_value(128), 128), "clamp mid");
+    assert(h::same(h::clamp_value(999), 255), "clamp high");
+    assert(h::same(h::extend_value(4294967295), -1), "sign extend i32");
+    assert(h::same(h::extend_value(7), 7), "sign extend keeps positive");
+}
+
+// ---- UTF-8 与 UTF-16 互转 ----
+
+test "utf16 length and round trip" {
+    assert(h::same(h::utf16_len_of("abc"), 3), "ascii utf16 length");
+    assert(h::same(h::utf16_len_of("你好"), 2), "chinese utf16 length");
+    assert(h::same(h::utf16_units_len("你好"), 2), "chinese units");
+    assert(h::same_text(h::utf16_roundtrip("你好"), "你好"), "chinese round trip");
+    assert(h::same(h::utf16_units_len("A😀"), 3), "emoji uses surrogate pair");
+    assert(h::same_text(h::utf16_roundtrip("A😀"), "A😀"), "emoji round trip");
+    assert(h::same(h::utf16_units_len(""), 0), "empty utf16");
+    assert(h::same_text(h::utf16_roundtrip(""), ""), "empty round trip");
+}
+
+test "string and bytes" {
+    let text = "héllo";
+    assert(h::same(h::byte_len_of(text), text.len()), "byte length");
+    assert(h::same_text(h::bytes_roundtrip(text), text), "bytes round trip");
+    assert(h::same(h::slice_len_of(text, 0, 2), 2), "byte slice length");
+    assert(h::same(h::slice_len_of(text, -3, 1), 1), "negative start clamped");
+    assert(h::same_text(h::slice_text_of(text, 10, 20), ""), "out of range slice is empty");
+}
+
+// ---- 统一 UI 语法 ----
+
+test "scene parses to expected nodes" {
+    let text = h::sample_scene_text();
+    assert(h::same(h::scene_len_of(text), 6), "six nodes");
+    assert(h::same(h::scene_count_of(text, "panel"), 1), "one panel");
+    assert(h::same(h::scene_count_of(text, "col"), 1), "one col");
+    assert(h::same(h::scene_count_of(text, "label"), 1), "one label");
+    assert(h::same(h::scene_count_of(text, "button"), 1), "one button");
+    assert(h::same(h::node_kind_at(text, 0), 1), "root is panel");
+    assert(h::same_text(h::root_name_of(text), "main"), "panel name");
+    assert(h::same_text(h::root_text_of(text), "示例"), "panel title");
+    assert(h::same(h::root_width_of(text), 480), "panel width");
+    assert(h::same(h::root_height_of(text), 320), "panel height");
+    assert(h::same(h::root_depth_of(text), 0), "panel depth");
+    assert(h::same(h::node_kind_at(text, 1), 2), "second is col");
+    assert(h::same_text(h::root_name_of(text), "main"), "panel name again");
+    assert(h::same(h::node_pad_of(text, "body"), 12), "col pad");
+    assert(h::same(h::node_gap_of(text, "body"), 8), "col gap");
+    assert(h::same(h::node_depth_of(text, "body"), 1), "col depth");
+    assert(h::same(h::node_kind_of(text, "name"), 6), "input kind");
+    assert(h::same_text(h::node_placeholder_of(text, "name"), "请输入"), "input placeholder");
+    assert(h::same(h::node_depth_of(text, "name"), 2), "input depth");
+    assert(h::node_checked_of(text, "agree"), "check checked true");
+    assert(h::same_text(h::node_text_of(text, "agree"), "同意"), "check label");
+    assert(h::scene_has(text, "submit"), "button present");
+}
+
+test "scene defaults" {
+    let text = h::default_scene_text();
+    assert(h::node_visible_of(text, "title"), "default visible");
+    assert(h::node_enabled_of(text, "title"), "default enabled");
+    assert(!h::node_checked_of(text, "title"), "default unchecked");
+    assert(h::same(h::node_width_of(text, "title"), 0), "default width");
+}
+
+test "scene parse errors" {
+    let unclosed_message = h::expect_parse_error(h::unclosed_scene_text());
+    assert(d::is_parse_error(&unclosed_message), "unclosed is parse error");
+    let unknown_message = h::expect_parse_error("slider x");
+    assert(d::is_parse_error(&unknown_message), "unknown node is parse error");
+    let attr_message = h::expect_parse_error("label title color=red");
+    assert(d::is_parse_error(&attr_message), "unknown attr is parse error");
+    let bad_bool_text = "check agree " + h::q("x") + " checked=yes";
+    let bool_message = h::expect_parse_error(bad_bool_text);
+    assert(d::is_parse_error(&bool_message), "bad bool is parse error");
+    let bad_size_text = "panel main " + h::q("t") + " 0x20";
+    let size_message = h::expect_parse_error(bad_size_text);
+    assert(d::is_parse_error(&size_message), "bad size is parse error");
+    let brace_message = h::expect_parse_error("}");
+    assert(d::is_parse_error(&brace_message), "stray brace is parse error");
+    let extra_text = "panel main " + h::q("t") + " 480x320 extra";
+    let extra_message = h::expect_parse_error(extra_text);
+    assert(d::is_parse_error(&extra_message), "extra argument is parse error");
+}
+
+test "scene comments and blank lines" {
+    assert(h::same(h::scene_len_of(h::commented_scene_text()), 2), "comments and blanks are skipped");
+}
+
+test "scene escaped strings" {
+    let text = h::escaped_scene_text();
+    assert(h::same_text(h::root_text_of(text), "a" + h::oneq() + "b"), "escaped quote in title");
+    let expected = "line1" + h::nl() + "line2";
+    assert(h::same_text(h::node_text_of(text, "title"), expected), "escaped newline in text");
+}
+
+test "size and bool parsing helpers" {
+    assert(h::same(h::size_width("480"), 480), "size width");
+    assert(h::same(h::size_width("640x480"), 640), "both width");
+    assert(h::same(h::size_height("640x480"), 480), "both height");
+    assert(h::same(h::size_width("abc"), -1), "invalid size rejected");
+    assert(h::same(h::bool_value("true"), 1), "true parses");
+    assert(h::same(h::bool_value("false"), 0), "false parses");
+    assert(h::same(h::bool_value("yes"), -1), "yes rejected");
+}
+
+// ---- 原生内存辅助 ----
+
+test "native memory helpers" {
+    assert(h::same(h::byte_len_of("abc"), 3), "string_to_bytes keeps bytes");
+}

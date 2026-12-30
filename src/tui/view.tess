@@ -1,0 +1,531 @@
+// Tess.Tui 封装层 — 统一场景图（把解析出的 d::UiScene 落到平台后端）
+//
+// 职责：控件句柄表（Scene）、窗口/容器/控件的创建与属性设置、场景挂载（mount），
+// 以及按控件名进行的统一状态操作（set_text / text_of / checked_of / click）。
+// 同一份场景描述在 win32 与 gtk 后端上产生同名控件的等价树：gtk 后端直接创建
+// 真实 GtkWidget，win32 后端在无窗口过程的情况下以控件对象登记并管理状态。
+
+import "domain.tess" as d;
+import "win.tess" as backend;
+
+// ---- 句柄表 ----
+
+/// 一个已创建控件/窗口的登记项。
+pub struct Entry {
+    pub var name: String,
+    pub var kind: Int,
+    pub var handle: Int,
+    pub var depth: Int,
+}
+
+/// 场景句柄表：有序登记（同名控件后注册者覆盖前者查询结果）。
+pub struct Scene {
+    pub var entries: [Entry],
+    pub var root: Int,
+    pub var width: Int,
+    pub var height: Int,
+    pub var title: String,
+}
+
+/// 空场景。
+pub fn scene_new() -> Scene {
+    let empty: [Entry] = [];
+    let scene = Scene {
+        entries: empty,
+        root: 0,
+        width: 0,
+        height: 0,
+        title: ""
+    };
+    return scene;
+}
+
+fn register(scene: &var Scene, name: String, kind: Int, handle: Int, depth: Int) -> Unit {
+    let entry = Entry {
+        name: name,
+        kind: kind,
+        handle: handle,
+        depth: depth
+    };
+    scene.entries.push(entry);
+    return;
+}
+
+fn find(scene: &Scene, name: &String) -> Entry? {
+    let target = name.to_string();
+    var found: Entry? = none;
+    for (entry in scene.entries) {
+        if (entry.name == target) {
+            found = some(entry);
+        }
+    }
+    return found;
+}
+
+/// 已登记控件数量。
+pub fn scene_size(scene: &Scene) -> Int {
+    return scene.entries.len();
+}
+
+/// 根窗口句柄（未挂载或失败时为 0）。
+pub fn root_handle(scene: &Scene) -> Int {
+    return scene.root;
+}
+
+/// 场景窗口宽度（0 表示未设置）。
+pub fn scene_width(scene: &Scene) -> Int {
+    return scene.width;
+}
+
+/// 场景窗口高度（0 表示未设置）。
+pub fn scene_height(scene: &Scene) -> Int {
+    return scene.height;
+}
+
+/// 场景窗口标题。
+pub fn scene_title(scene: &Scene) -> String {
+    return scene.title;
+}
+
+/// 按创建顺序列出全部控件名。
+pub fn scene_names(scene: &Scene) -> [String] {
+    var out: [String] = [];
+    for (entry in scene.entries) {
+        out.push(entry.name);
+    }
+    return out;
+}
+
+/// 场景中是否存在指定名字的控件。
+pub fn has_control(scene: &Scene, name: &String) -> Bool {
+    let found = find(scene, name);
+    match (found) {
+        case some(entry) => {
+            return true;
+        }
+        case none => {
+            return false;
+        }
+    }
+}
+
+/// 指定名字控件的句柄；未找到返回 `not found` 错误。
+pub fn handle_of(scene: &Scene, name: &String) -> Result<Int, Error> {
+    let target = name.to_string();
+    let found = find(scene, &target);
+    match (found) {
+        case some(entry) => {
+            return ok(entry.handle);
+        }
+        case none => {
+            return err(Error::new(d::not_found_message(format("control `{}`", target))));
+        }
+    }
+}
+
+// ---- 创建 ----
+
+fn create_node(node: &d::UiNode, parent: Int) -> Result<Int, Error> {
+    if (node.kind == d::NODE_LABEL) {
+        let text = backend::text_buffer(node.text);
+        if (text == 0) {
+            return err(Error::new(d::out_of_memory_message()));
+        }
+        let handle = backend::label_new(text);
+        backend::free_mem(text);
+        if (handle == 0) {
+            return err(Error::new(d::platform_message("label_new", 0)));
+        }
+        return ok(handle);
+    }
+    if (node.kind == d::NODE_BUTTON) {
+        let text = backend::text_buffer(node.text);
+        if (text == 0) {
+            return err(Error::new(d::out_of_memory_message()));
+        }
+        let handle = backend::button_new(text);
+        backend::free_mem(text);
+        if (handle == 0) {
+            return err(Error::new(d::platform_message("button_new", 0)));
+        }
+        return ok(handle);
+    }
+    if (node.kind == d::NODE_INPUT) {
+        let handle = backend::entry_new();
+        if (handle == 0) {
+            return err(Error::new(d::platform_message("entry_new", 0)));
+        }
+        if (node.placeholder.len() > 0) {
+            let hint = backend::text_buffer(node.placeholder);
+            if (hint == 0) {
+                return err(Error::new(d::out_of_memory_message()));
+            }
+            backend::entry_set_placeholder(handle, hint);
+            backend::free_mem(hint);
+        }
+        if (node.value.len() > 0) {
+            let value = backend::text_buffer(node.value);
+            if (value == 0) {
+                return err(Error::new(d::out_of_memory_message()));
+            }
+            backend::entry_set_text(handle, value);
+            backend::free_mem(value);
+        }
+        return ok(handle);
+    }
+    if (node.kind == d::NODE_CHECK) {
+        let text = backend::text_buffer(node.text);
+        if (text == 0) {
+            return err(Error::new(d::out_of_memory_message()));
+        }
+        let handle = backend::check_new(text);
+        backend::free_mem(text);
+        if (handle == 0) {
+            return err(Error::new(d::platform_message("check_new", 0)));
+        }
+        backend::check_set_active(handle, node.checked);
+        return ok(handle);
+    }
+    if (node.kind == d::NODE_TEXT) {
+        let handle = backend::text_view_new();
+        if (handle == 0) {
+            return err(Error::new(d::platform_message("text_view_new", 0)));
+        }
+        if (node.text.len() > 0) {
+            let text = backend::text_buffer(node.text);
+            if (text == 0) {
+                return err(Error::new(d::out_of_memory_message()));
+            }
+            backend::text_view_set_text(handle, text, node.text.len());
+            backend::free_mem(text);
+        }
+        return ok(handle);
+    }
+    if (node.kind == d::NODE_COL || node.kind == d::NODE_ROW) {
+        var orientation = 0;
+        if (node.kind == d::NODE_ROW) {
+            orientation = 1;
+        }
+        let handle = backend::box_new(orientation, node.gap);
+        if (handle == 0) {
+            return err(Error::new(d::platform_message("box_new", 0)));
+        }
+        apply_common(node, handle);
+        return ok(handle);
+    }
+    if (node.kind == d::NODE_SPACE) {
+        let handle = backend::label_new(0);
+        if (handle == 0) {
+            return err(Error::new(d::platform_message("label_new", 0)));
+        }
+        if (node.width > 0 || node.height > 0) {
+            backend::widget_set_size_request(handle, node.width, node.height);
+        }
+        return ok(handle);
+    }
+    return err(Error::new(d::invalid_argument_message("node is not a control")));
+}
+
+fn apply_common(node: &d::UiNode, handle: Int) -> Unit {
+    if (node.pad > 0) {
+        backend::widget_set_margin(handle, node.pad);
+    }
+    if (node.width > 0 || node.height > 0) {
+        backend::widget_set_size_request(handle, node.width, node.height);
+    }
+    if (!node.visible) {
+        backend::widget_hide(handle);
+    }
+    if (!node.enabled) {
+        backend::widget_set_sensitive(handle, false);
+    }
+    if (node.align.len() > 0) {
+        var code = 0;
+        if (node.align == "center") {
+            code = 1;
+        } else if (node.align == "end") {
+            code = 2;
+        }
+        backend::widget_set_halign(handle, code);
+    }
+    return;
+}
+
+fn create_window_for(root: d::UiNode) -> Result<Int, Error> {
+    let tag = backend::backend_tag();
+    if (tag != "gtk") {
+        return err(Error::new(d::not_supported_message("create_window")));
+    }
+    let handle = backend::window_new();
+    if (handle == 0) {
+        return err(Error::new(d::platform_message("gtk_window_new", 0)));
+    }
+    if (root.text.len() > 0) {
+        let title = backend::text_buffer(root.text);
+        if (title == 0) {
+            return err(Error::new(d::out_of_memory_message()));
+        }
+        backend::window_set_title(handle, title);
+        backend::free_mem(title);
+    }
+    let width = pick_size(root.width, d::DEFAULT_WIDTH);
+    let height = pick_size(root.height, d::DEFAULT_HEIGHT);
+    backend::window_set_default_size(handle, width, height);
+    return ok(handle);
+}
+
+fn pick_size(value: Int, fallback: Int) -> Int {
+    if (value > 0) {
+        return value;
+    }
+    return fallback;
+}
+
+// ---- 挂载 ----
+
+/// 把场景挂载到后端：按解析出的节点表创建窗口与控件树，返回句柄表。
+/// 顶层必须有且只有一个 `panel`。
+pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
+    let total = d::scene_len(scene_nodes);
+    if (total == 0) {
+        return err(Error::new(d::invalid_argument_message("scene has no nodes")));
+    }
+    var out = scene_new();
+    let first = d::scene_node(scene_nodes, 0);
+    var root_info: [d::UiNode] = [];
+    match (first) {
+        case some(root) => {
+            if (root.kind != d::NODE_PANEL) {
+                return err(Error::new(d::invalid_argument_message("scene must start with a `panel`")));
+            }
+            let window = create_window_for(root);
+            match (window) {
+                case err(e) => {
+                    return err(e);
+                }
+                case ok(handle) => {
+                    out.root = handle;
+                    out.width = root.width;
+                    out.height = root.height;
+                    out.title = root.text;
+                    register(&var out, root.name, d::NODE_PANEL, handle, 0);
+                    root_info.push(root);
+                }
+            }
+        }
+        case none => {
+            return err(Error::new(d::invalid_argument_message("scene has no nodes")));
+        }
+    }
+    if (out.root == 0) {
+        return err(Error::new(d::platform_message("create_window", 0)));
+    }
+    // 深度栈决定每个节点的父容器。
+    var stack: [Int] = [];
+    stack.push(out.root);
+    var i = 1;
+    while (i < total) {
+        let node = d::scene_node(scene_nodes, i);
+        match (node) {
+            case some(current) => {
+                while (stack.len() > current.depth) {
+                    stack.pop();
+                }
+                var parent = out.root;
+                match (stack.get(stack.len() - 1)) {
+                    case some(top) => {
+                        parent = top;
+                    }
+                    case none => {
+                        parent = out.root;
+                    }
+                }
+                let created = create_node(&current, parent);
+                match (created) {
+                    case err(e) => {
+                        return err(e);
+                    }
+                    case ok(handle) => {
+                        if (current.kind == d::NODE_COL || current.kind == d::NODE_ROW) {
+                            backend::container_add(parent, handle);
+                            register(&var out, current.name, current.kind, handle, current.depth);
+                            stack.push(handle);
+                        } else {
+                            backend::container_add(parent, handle);
+                            register(&var out, current.name, current.kind, handle, current.depth);
+                        }
+                    }
+                }
+            }
+            case none => {
+                return err(Error::new(d::invalid_argument_message("scene node out of range")));
+            }
+        }
+        i += 1;
+    }
+    return ok(out);
+}
+
+/// 场景挂载后显示全部控件。
+pub fn show(scene: &Scene) -> Result<Unit, Error> {
+    let root = scene.root;
+    if (root == 0) {
+        return err(Error::new(d::closed_message("scene root")));
+    }
+    backend::widget_show_all(root);
+    return ok(());
+}
+
+/// 场景挂载后隐藏全部控件。
+pub fn hide(scene: &Scene) -> Result<Unit, Error> {
+    let root = scene.root;
+    if (root == 0) {
+        return err(Error::new(d::closed_message("scene root")));
+    }
+    backend::widget_hide(root);
+    return ok(());
+}
+
+/// 销毁场景（清空句柄表并销毁根句柄）。
+pub fn destroy(scene: &var Scene) -> Unit {
+    let root = scene.root;
+    if (root == 0) {
+        return;
+    }
+    backend::widget_destroy(root);
+    scene.root = 0;
+    let empty: [Entry] = [];
+    scene.entries = empty;
+    return;
+}
+
+// ---- 统一状态操作 ----
+
+/// 设置指定控件的文本（label / button / input / text）。
+pub fn set_text(scene: &Scene, name: &String, text: &String) -> Result<Unit, Error> {
+    let target = name.to_string();
+    let value = text.to_string();
+    let found = find(scene, &target);
+    match (found) {
+        case some(entry) => {
+            let buffer = backend::text_buffer(value);
+            if (buffer == 0) {
+                return err(Error::new(d::out_of_memory_message()));
+            }
+            if (entry.kind == d::NODE_LABEL) {
+                backend::label_set_text(entry.handle, buffer);
+            } else if (entry.kind == d::NODE_BUTTON) {
+                backend::button_set_label(entry.handle, buffer);
+            } else if (entry.kind == d::NODE_INPUT) {
+                backend::entry_set_text(entry.handle, buffer);
+            } else if (entry.kind == d::NODE_TEXT) {
+                backend::text_view_set_text(entry.handle, buffer, value.len());
+            } else {
+                backend::free_mem(buffer);
+                return err(Error::new(d::not_supported_message("set_text")));
+            }
+            backend::free_mem(buffer);
+            return ok(());
+        }
+        case none => {
+            return err(Error::new(d::not_found_message(format("control `{}`", target))));
+        }
+    }
+}
+
+/// 读取指定控件的文本；控件无文本能力时返回 `not supported`。
+pub fn text_of(scene: &Scene, name: &String) -> Result<String, Error> {
+    let target = name.to_string();
+    let found = find(scene, &target);
+    match (found) {
+        case some(entry) => {
+            return read_control_text(entry);
+        }
+        case none => {
+            return err(Error::new(d::not_found_message(format("control `{}`", target))));
+        }
+    }
+}
+
+fn read_control_text(entry: Entry) -> Result<String, Error> {
+    if (entry.kind == d::NODE_BUTTON) {
+        let pointer = backend::button_get_label_ptr(entry.handle);
+        let text = backend::read_text_buffer(pointer, 4096);
+        return ok(text);
+    }
+    if (entry.kind == d::NODE_LABEL) {
+        let pointer = backend::label_get_text_ptr(entry.handle);
+        let text = backend::read_text_buffer(pointer, 4096);
+        return ok(text);
+    }
+    if (entry.kind == d::NODE_INPUT) {
+        let pointer = backend::entry_get_text_ptr(entry.handle);
+        let text = backend::read_text_buffer(pointer, 4096);
+        return ok(text);
+    }
+    if (entry.kind == d::NODE_TEXT) {
+        let pointer = backend::text_view_get_text(entry.handle);
+        let text = backend::read_text_buffer(pointer, 65536);
+        return ok(text);
+    }
+    return err(Error::new(d::not_supported_message("text_of")));
+}
+
+/// 读取复选框状态；非复选框控件返回 `not supported`。
+pub fn checked_of(scene: &Scene, name: &String) -> Result<Bool, Error> {
+    let target = name.to_string();
+    let found = find(scene, &target);
+    match (found) {
+        case some(entry) => {
+            if (entry.kind != d::NODE_CHECK) {
+                return err(Error::new(d::not_supported_message("checked_of")));
+            }
+            let value = backend::check_get_active(entry.handle);
+            return ok(value);
+        }
+        case none => {
+            return err(Error::new(d::not_found_message(format("control `{}`", target))));
+        }
+    }
+}
+
+/// 设置复选框状态；非复选框控件返回 `not supported`。
+pub fn set_checked(scene: &Scene, name: &String, checked: Bool) -> Result<Unit, Error> {
+    let target = name.to_string();
+    let found = find(scene, &target);
+    match (found) {
+        case some(entry) => {
+            if (entry.kind != d::NODE_CHECK) {
+                return err(Error::new(d::not_supported_message("set_checked")));
+            }
+            backend::check_set_active(entry.handle, checked);
+            return ok(());
+        }
+        case none => {
+            return err(Error::new(d::not_found_message(format("control `{}`", target))));
+        }
+    }
+}
+
+/// 触发指定控件（按钮点击 / 复选框翻转 / 其他控件无操作）。
+pub fn click(scene: &Scene, name: &String) -> Result<Unit, Error> {
+    let target = name.to_string();
+    let found = find(scene, &target);
+    match (found) {
+        case some(entry) => {
+            if (entry.kind == d::NODE_CHECK) {
+                let current = backend::check_get_active(entry.handle);
+                backend::check_set_active(entry.handle, !current);
+                return ok(());
+            }
+            if (entry.kind == d::NODE_BUTTON) {
+                backend::button_click(entry.handle);
+                return ok(());
+            }
+            return err(Error::new(d::not_supported_message("click")));
+        }
+        case none => {
+            return err(Error::new(d::not_found_message(format("control `{}`", target))));
+        }
+    }
+}
