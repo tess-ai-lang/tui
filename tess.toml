@@ -1,0 +1,8 @@
+[package]
+plugins_dir = "~/.tailor/plugins/"
+
+[plugins.tess_gtk]
+tlb = "tess.gtk/0.1.0/tess.gtk.0.1.0.tlb"
+
+[plugins.tess_win32]
+tlb = "tess.win32/0.1.0/tess.win32.0.1.0.tlb"
