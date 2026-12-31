@@ -88,7 +88,7 @@ test "attribute codes" {
         let code = h::attr_of(name);
         assert(!h::same(code, 0), format("attr {} must map", name));
     }
-    let unknown_code = h::attr_of("color");
+    let unknown_code = h::attr_of("blur");
     assert(h::same(unknown_code, 0), "unknown attr");
 }
 
@@ -211,3 +211,100 @@ test "size and bool parsing helpers" {
 test "native memory helpers" {
     assert(h::same(h::byte_len_of("abc"), 3), "string_to_bytes keeps bytes");
 }
+
+// ---- 标准美化样式（主题令牌 / 样式名 / 颜色） ----
+
+test "theme names and lookup" {
+    assert(h::same_text(h::theme_names_text(), "light,dark"), "builtin themes");
+    assert(h::theme_is_known("light"), "light theme known");
+    assert(h::theme_is_known("dark"), "dark theme known");
+    assert(!h::theme_is_known("solarized"), "unknown theme rejected");
+    assert(!h::theme_is_known(""), "empty theme rejected");
+}
+
+test "theme token colors" {
+    let light_text = h::theme_color_of("light", "text");
+    let accent = h::theme_color_of("light", "accent");
+    assert(!h::same(light_text, 0), "light text token resolves");
+    assert(!h::same(accent, 0), "light accent token resolves");
+    assert(h::same_text(h::color_hex_text(accent), "#1F6AD6"), "accent hex is rgb(31,106,214)");
+    let dark_text = h::theme_color_of("dark", "text");
+    assert(!h::same(dark_text, light_text), "dark text differs from light");
+    assert(h::same(h::theme_color_of("light", "nope"), 0), "unknown token is 0");
+    let fallback_text = h::theme_color_of("nope", "text");
+    assert(h::same_text(h::color_hex_text(fallback_text), h::color_hex_text(light_text)), "unknown theme falls back to light");
+}
+
+test "theme default window size" {
+    assert(h::same(h::theme_window_w("light"), 900), "light window width");
+    assert(h::same(h::theme_window_h("light"), 600), "light window height");
+    assert(h::same(h::theme_window_w("dark"), 900), "dark window width");
+    assert(h::same(h::theme_window_h("dark"), 600), "dark window height");
+    assert(h::same(h::theme_window_w("nope"), 900), "unknown theme falls back to light size");
+}
+
+test "style names are controlled values" {
+    assert(h::style_is_known("default"), "default style known");
+    assert(h::style_is_known("title"), "title style known");
+    assert(h::style_is_known("muted"), "muted style known");
+    assert(h::style_is_known("primary"), "primary style known");
+    assert(h::style_is_known("danger"), "danger style known");
+    assert(!h::style_is_known("big"), "unknown style rejected");
+}
+
+test "node default styles come from the theme" {
+    assert(h::same(h::node_style_height("button", "light", "default"), 30), "button control height");
+    assert(h::same(h::node_style_width("button", "light", "default"), 120), "button default width");
+    assert(h::same(h::node_style_width("input", "light", "default"), 280), "input default width");
+    assert(h::same(h::node_style_font("label", "light", "default"), 14), "label font");
+    assert(h::same(h::node_style_font("label", "light", "title"), 18), "title style font");
+    assert(h::node_style_filled("button", "light", "primary"), "primary button is filled");
+    assert(h::node_style_filled("button", "dark", "danger"), "danger button is filled");
+    assert(!h::node_style_filled("button", "light", "default"), "default button is not filled");
+    let summary = h::node_style_summary("label", "light");
+    assert(summary.len() > 0, "style summary non-empty");
+    assert(h::same_text(h::node_style_summary("slider", "light"), ""), "unknown node has no style summary");
+}
+
+test "color literal parsing" {
+    assert(h::same(h::parsed_color("#1E90FF"), 16748574), "#1E90FF packs to COLORREF");
+    assert(h::same(h::parsed_color("#fff"), 16777215), "#fff expands to white");
+    assert(h::same(h::parsed_color("#000000"), 0), "#000000 is black");
+    assert(h::same(h::parsed_color("red"), -1), "color names rejected");
+    assert(h::same(h::parsed_color("#12345"), -1), "wrong hex length rejected");
+    assert(h::same(h::parsed_color("#GGGGGG"), -1), "non-hex digits rejected");
+    assert(h::same(h::parsed_color(""), -1), "empty color rejected");
+}
+
+test "scene theme style font color attributes" {
+    let text = h::themed_scene_text();
+    assert(h::same(h::scene_len_of(text), 4), "themed scene parses");
+    assert(h::same_text(h::node_theme_of(text, "main"), "dark"), "panel theme");
+    assert(h::same_text(h::node_style_of(text, "title"), "title"), "label style");
+    assert(h::same(h::node_font_of(text, "title"), 20), "label font override");
+    assert(h::same(h::node_color_of(text, "title"), 16748574), "label color override");
+    assert(h::same_text(h::node_style_of(text, "submit"), "primary"), "button style");
+}
+
+test "scene style attribute errors" {
+    let bad_theme = "panel main " + h::q("t") + " theme=solarized {" + h::nl() + "}";
+    let theme_message = h::expect_parse_error(bad_theme);
+    assert(d::is_parse_error(&theme_message), "bad theme is parse error");
+    let bad_style = "panel main " + h::q("t") + " {" + h::nl() + "  label " + h::q("x") + " style=huge" + h::nl() + "}";
+    let style_message = h::expect_parse_error(bad_style);
+    assert(d::is_parse_error(&style_message), "bad style is parse error");
+    let bad_color = "panel main " + h::q("t") + " {" + h::nl() + "  label " + h::q("x") + " color=red" + h::nl() + "}";
+    let color_message = h::expect_parse_error(bad_color);
+    assert(d::is_parse_error(&color_message), "color name is parse error");
+    let bad_font = "panel main " + h::q("t") + " {" + h::nl() + "  label " + h::q("x") + " font=big" + h::nl() + "}";
+    let font_message = h::expect_parse_error(bad_font);
+    assert(d::is_parse_error(&font_message), "bad font is parse error");
+}
+
+test "sizeless scene keeps zero size until mount" {
+    let text = h::sizeless_scene_text();
+    assert(h::same(h::root_width_of(text), 0), "panel width unset in source text");
+    assert(h::same(h::root_height_of(text), 0), "panel height unset in source text");
+    assert(h::same(h::scene_len_of(text), 2), "sizeless scene parses");
+}
+

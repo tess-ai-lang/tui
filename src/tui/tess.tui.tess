@@ -11,6 +11,7 @@
 // - pub fn 集合与 tess.toml 的 [lib.exports] 一一对应。
 
 import "domain.tess" as d;
+import "theme.tess" as th;
 import "app.tess" as app;
 import "view.tess" as view;
 
@@ -219,6 +220,44 @@ pub fn scene_find_text(text: &String, name: &String) -> Result<String, Error> {
     }
 }
 
+// ---- 导出：标准美化样式（主题令牌） ----
+
+/// 内置主题名（逗号分隔）。
+pub fn theme_names() -> String {
+    return th::theme_names();
+}
+
+/// 主题令牌 → COLORREF：theme 为主题名（light / dark），token 为令牌名
+/// （text / muted / surface / border / accent / accent_text / danger / danger_text）。
+/// 未知主题回退 light，未知令牌返回 0。
+pub fn theme_color(name: &String, token: &String) -> Int {
+    let theme = name.to_string();
+    let key = token.to_string();
+    return th::theme_token_color(&theme, &key);
+}
+
+/// 主题默认窗体宽度（逻辑像素）。
+pub fn theme_window_width(name: &String) -> Int {
+    let theme = name.to_string();
+    let resolved = th::theme_by_name(&theme);
+    return resolved.window_width;
+}
+
+/// 主题默认窗体高度（逻辑像素）。
+pub fn theme_window_height(name: &String) -> Int {
+    let theme = name.to_string();
+    let resolved = th::theme_by_name(&theme);
+    return resolved.window_height;
+}
+
+/// 节点关键字 + 主题名 → 该节点的默认样式摘要（键值对以 `;` 分隔）。
+/// 未知节点返回空串，未知主题回退 light。
+pub fn node_style_name(kind: &String, theme: &String) -> String {
+    let kind_word = kind.to_string();
+    let theme_word = theme.to_string();
+    return th::node_style_name(&kind_word, &theme_word);
+}
+
 // ---- 导出：事件循环与通知 ----
 
 /// 初始化后端。
@@ -286,6 +325,33 @@ pub fn scene_verify(text: &String) -> Result<Int, Error> {
                 case ok(built) => {
                     var copy = built;
                     let count = view::scene_size(&copy);
+                    view::destroy(&var copy);
+                    return ok(count);
+                }
+                case err(fault) => {
+                    return err(Error::new(fault.message));
+                }
+            }
+        }
+        case err(fault) => {
+            return err(Error::new(fault.message));
+        }
+    }
+}
+
+/// 把场景文本挂载为真实窗体并显示，阻塞在事件循环里直到窗体被关闭；
+/// 成功返回创建的控件个数。这是「双击即显示窗体」程序的主入口。
+pub fn scene_run(text: &String) -> Result<Int, Error> {
+    let source = text.to_string();
+    let parsed = d::parse_scene(&source);
+    match (parsed) {
+        case ok(scene) => {
+            let mounted = view::mount(&scene);
+            match (mounted) {
+                case ok(built) => {
+                    var copy = built;
+                    let count = view::scene_size(&copy);
+                    view::run_until_closed(&copy)?;
                     view::destroy(&var copy);
                     return ok(count);
                 }

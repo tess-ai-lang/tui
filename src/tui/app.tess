@@ -31,7 +31,8 @@ pub fn capability_bits() -> Int {
     if (tag == "gtk") {
         return 31;
     }
-    return 7;
+    // win32：窗口 + 控件 + 布局容器 + 事件循环（bit3），无自绘绘制位（bit4）。
+    return 15;
 }
 
 /// 是否支持窗口能力。
@@ -101,15 +102,17 @@ pub fn poke(blocking: Bool, timeout_ms: Int) -> Bool {
         }
         return false;
     }
+    // win32 后端：PeekMessage 泵一轮（有消息则翻译并分发）。
     if (backend::events_pending()) {
+        let rc = backend::iterate(false);
+        return rc > 0;
+    }
+    if (blocking) {
+        backend::sleep_ms(16);
         return false;
     }
     if (timeout_ms > 0) {
         backend::sleep_ms(timeout_ms);
-        return false;
-    }
-    if (blocking) {
-        backend::sleep_ms(16);
         return false;
     }
     return false;

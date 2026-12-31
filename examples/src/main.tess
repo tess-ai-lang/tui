@@ -1,23 +1,18 @@
-// Tess.Tui 示例工程（独立 L2 插件宿主，单入口 + 子命令）
+// Tess.Tui 示例程序（独立 L2 插件宿主，纯 GUI 程序）
 //
-// 运行（在 examples 目录下）：
-//   tessc run src/main.tess -- info
-//   tessc run src/main.tess -- demo
-//   tessc run src/main.tess -- scene
-//   tessc run src/main.tess -- form
+// 双击 dist/tess_tui_examples.exe（无参数）即显示示例窗体：标签 / 输入框 / 复选框 /
+// 按钮，关闭窗体即退出。程序没有任何命令行子命令，也不使用控制台；Windows 构建产物
+// 的 PE 子系统被改写为 GUI（`examples/build.ps1`），因此双击时不弹出控制台窗口。
+//
+// 注意示例 `panel` **没有写尺寸**：窗体默认尺寸来自 Tess.Tui 的标准美化主题
+// （light 主题 900x600 逻辑像素，居中显示），节点未显式指定的间距/字号/配色也一律
+// 套用主题令牌，因此写一段最简场景就能得到像样的界面。
+//
+// 开发期也可 `tessc run src/main.tess` 直接运行（带终端便于观察错误）。
 
-import std::cli;
 import plugin::tess_tui;
 
-fn print_usage() -> Unit {
-    eprintln("usage: tess_tui_examples <command>");
-    eprintln("  info    show package, backend and capability information");
-    eprintln("  demo    automated self-check (prints 'tui: ok')");
-    eprintln("  scene   print the sample scene text");
-    eprintln("  form    verify the sample scene against the current backend");
-    return;
-}
-
+/// 统一 UI 语法示例：面板（窗体）+ 纵向容器 + 四类控件。
 fn q(text: String) -> String {
     return "\"" + text + "\"";
 }
@@ -26,168 +21,19 @@ fn nl() -> String {
     return "\n";
 }
 
-// 统一 UI 语法示例：一个面板 + 纵向容器 + 四类控件。
+/// 示例场景文本（与 `examples/README.md` 中的说明一致）。
+/// `panel` 不写尺寸 → 用主题默认窗体尺寸；`theme=light` 可省略（默认即 light）。
 fn demo_scene() -> String {
-    return "panel main " + q("Tess.Tui 示例") + " 480x320 {" + nl() + "  col body pad=12 gap=8 {" + nl() + "    label title " + q("请输入姓名") + nl() + "    input name placeholder=" + q("Your name") + nl() + "    check agree " + q("同意") + " checked=true" + nl() + "    button submit " + q("确定") + nl() + "  }" + nl() + "}";
+    return "panel main " + q("Tess.Tui 示例") + " {" + nl() + "  col body pad=16 gap=12 {" + nl() + "    label title " + q("请输入姓名") + " style=title" + nl() + "    label hint " + q("标准主题：浅色 · 14px · 控件高 30") + " style=muted" + nl() + "    input name placeholder=" + q("Your name") + nl() + "    check agree " + q("同意") + " checked=true" + nl() + "    row actions gap=8 {" + nl() + "      button submit " + q("确定") + " style=primary" + nl() + "      button cancel " + q("取消") + nl() + "    }" + nl() + "  }" + nl() + "}";
 }
 
-fn cmd_info() -> Result<Unit, Error> {
-    let name = tess_tui::package_name()?;
-    let version = tess_tui::package_version()?;
-    let platform = tess_tui::package_platform()?;
-    let backend = tess_tui::backend_name()?;
-    print(format("{} {} ({}) backend={}", name, version, platform, backend));
-    let bits = tess_tui::capability_bits()?;
-    print(format("capability bits: {}", bits));
-    let width = tess_tui::screen_width()?;
-    let height = tess_tui::screen_height()?;
-    print(format("screen: {}x{}", width, height));
-    return ok(());
-}
-
-fn cmd_scene() -> Result<Unit, Error> {
-    print(demo_scene());
-    return ok(());
-}
-
-fn cmd_form() -> Result<Unit, Error> {
-    let text = demo_scene();
-    let count = tess_tui::scene_check(&text)?;
-    print(format("scene nodes: {}", count));
-    let title_key = "title";
-    let title = tess_tui::scene_find_text(&text, &title_key)?;
-    print(format("title: {}", title));
-    match (tess_tui::scene_verify(&text)) {
-        case ok(created) => {
-            print(format("mounted controls: {}", created));
-        }
-        case err(fault) => {
-            print(format("mount skipped: {}", fault.message));
-        }
-    }
-    return ok(());
-}
-
-// 每项校验单独成函数，避免在单函数内多次跨插件调用触发 MIR 限制。
-fn check_name() -> Unit {
-    match (tess_tui::package_name()) {
-        case ok(name) => {
-            if (name != "tess.tui") {
-                panic("unexpected package name");
-            }
-        }
-        case err(fault) => {
-            panic(format("package_name: {}", fault.message));
-        }
-    }
-    return;
-}
-
-fn check_scene_count() -> Unit {
-    let text = demo_scene();
-    match (tess_tui::scene_check(&text)) {
-        case ok(count) => {
-            if (count != 6) {
-                panic("unexpected scene node count");
-            }
-        }
-        case err(fault) => {
-            panic(format("scene_check: {}", fault.message));
-        }
-    }
-    return;
-}
-
-fn check_button_count() -> Unit {
-    let text = demo_scene();
-    let keyword = "button";
-    match (tess_tui::scene_count(&text, &keyword)) {
-        case ok(count) => {
-            if (count != 1) {
-                panic("unexpected button count");
-            }
-        }
-        case err(fault) => {
-            panic(format("scene_count: {}", fault.message));
-        }
-    }
-    return;
-}
-
-fn check_title_text() -> Unit {
-    let text = demo_scene();
-    let key = "title";
-    match (tess_tui::scene_find_text(&text, &key)) {
-        case ok(title) => {
-            if (title != "请输入姓名") {
-                panic("unexpected title text");
-            }
-        }
-        case err(fault) => {
-            panic(format("scene_find_text: {}", fault.message));
-        }
-    }
-    return;
-}
-
-fn check_capability() -> Unit {
-    match (tess_tui::capability_bits()) {
-        case ok(bits) => {
-            if (bits < 7) {
-                panic("unexpected capability bits");
-            }
-        }
-        case err(fault) => {
-            panic(format("capability_bits: {}", fault.message));
-        }
-    }
-    return;
-}
-
-fn check_screen() -> Unit {
-    match (tess_tui::screen_width()) {
-        case ok(width) => {
-            if (width <= 0) {
-                panic("unexpected screen width");
-            }
-        }
-        case err(fault) => {
-            panic(format("screen_width: {}", fault.message));
-        }
-    }
-    return;
-}
-
-fn cmd_demo() -> Result<Unit, Error> {
-    check_name();
-    check_scene_count();
-    check_button_count();
-    check_title_text();
-    check_capability();
-    check_screen();
-    print("tui: ok");
-    return ok(());
-}
-
+/// 主流程：初始化后端 → 挂载场景为真实窗体 → 事件循环运行到窗体被关闭。
 fn main() -> Result<Unit, Error> {
-    let args = cli::args();
-    if (args.len() < 2) {
-        print_usage();
-        return ok(());
+    tess_tui::app_init()?;
+    let text = demo_scene();
+    let mounted = tess_tui::scene_run(&text)?;
+    if (mounted <= 0) {
+        return err(Error::new("scene mounted no controls"));
     }
-    let command = args[1];
-    if (command == "info") {
-        return cmd_info();
-    }
-    if (command == "demo") {
-        return cmd_demo();
-    }
-    if (command == "scene") {
-        return cmd_scene();
-    }
-    if (command == "form") {
-        return cmd_form();
-    }
-    print_usage();
     return ok(());
 }

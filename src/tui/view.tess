@@ -2,10 +2,15 @@
 //
 // 职责：控件句柄表（Scene）、窗口/容器/控件的创建与属性设置、场景挂载（mount），
 // 以及按控件名进行的统一状态操作（set_text / text_of / checked_of / click）。
-// 同一份场景描述在 win32 与 gtk 后端上产生同名控件的等价树：gtk 后端直接创建
-// 真实 GtkWidget，win32 后端在无窗口过程的情况下以控件对象登记并管理状态。
+// 同一份场景描述在 win32 与 gtk 后端上产生同名控件的等价树：gtk 后端直接创建真实
+// GtkWidget（由 GTK 盒子自动排布），win32 后端以标准控件子窗口真实创建并由
+// `layout_pass` 按节点的纵向次序与尺寸请求显式排布（`backend::widget_place`）。
+//
+// 美化样式：节点的默认尺寸/间距/字号/配色全部来自 theme.tess 的主题令牌，
+// 场景里未显式指定的部分自动套用标准样式（`panel theme=dark` 可切换内置主题）。
 
 import "domain.tess" as d;
+import "theme.tess" as th;
 import "win.tess" as backend;
 
 // ---- 句柄表 ----
@@ -25,6 +30,10 @@ pub struct Scene {
     pub var width: Int,
     pub var height: Int,
     pub var title: String,
+    pub var theme: String,
+    pub var style: Int,
+    pub var window_width: Int,
+    pub var window_height: Int,
 }
 
 /// 空场景。
@@ -35,7 +44,11 @@ pub fn scene_new() -> Scene {
         root: 0,
         width: 0,
         height: 0,
-        title: ""
+        title: "",
+        theme: "light",
+        style: 1,
+        window_width: 0,
+        window_height: 0
     };
     return scene;
 }
@@ -87,6 +100,21 @@ pub fn scene_title(scene: &Scene) -> String {
     return scene.title;
 }
 
+/// 场景当前主题名（`light` / `dark`）；未指定时为 `light`。
+pub fn scene_theme(scene: &Scene) -> String {
+    return scene.theme;
+}
+
+/// 挂载窗体实际使用的宽度（未写尺寸时为主题默认值）。
+pub fn scene_window_width(scene: &Scene) -> Int {
+    return scene.window_width;
+}
+
+/// 挂载窗体实际使用的高度（未写尺寸时为主题默认值）。
+pub fn scene_window_height(scene: &Scene) -> Int {
+    return scene.window_height;
+}
+
 /// 按创建顺序列出全部控件名。
 pub fn scene_names(scene: &Scene) -> [String] {
     var out: [String] = [];
@@ -123,19 +151,54 @@ pub fn handle_of(scene: &Scene, name: &String) -> Result<Int, Error> {
     }
 }
 
+// ---- 美化样式：由节点与主题派生控件样式 ----
+
+/// 节点自身的样式代码（未指定时为 `default`）。
+fn node_style_code(node: &d::UiNode) -> Int {
+    if (node.style.len() == 0) {
+        return th::STYLE_DEFAULT;
+    }
+    let code = th::style_code(&node.style);
+    if (code == th::STYLE_NONE) {
+        return th::STYLE_DEFAULT;
+    }
+    if (!th::style_allows(node.kind, code)) {
+        return th::STYLE_DEFAULT;
+    }
+    return code;
+}
+
+/// 把主题令牌的字体/配色/尺寸下发到后端控件（节点显式属性优先）。
+fn apply_theme(node: &d::UiNode, handle: Int, theme: &th::Theme) -> Unit {
+    let code = node_style_code(node);
+    let style = th::node_style(node.kind, theme, code);
+    var font = style.font;
+    if (node.font > 0) {
+        font = node.font;
+    }
+    var text_color = style.text_color;
+    if (node.color > 0) {
+        text_color = node.color;
+    }
+    backend::widget_set_font(handle, font, style.bold);
+    backend::widget_set_colors(handle, text_color, style.back_color);
+    return;
+}
+
 // ---- 创建 ----
 
-fn create_node(node: &d::UiNode, parent: Int) -> Result<Int, Error> {
+fn create_node(node: &d::UiNode, parent: Int, theme: &th::Theme) -> Result<Int, Error> {
     if (node.kind == d::NODE_LABEL) {
         let text = backend::text_buffer(node.text);
         if (text == 0) {
             return err(Error::new(d::out_of_memory_message()));
         }
-        let handle = backend::label_new(text);
+        let handle = backend::label_new(parent, text);
         backend::free_mem(text);
         if (handle == 0) {
             return err(Error::new(d::platform_message("label_new", 0)));
         }
+        apply_theme(node, handle, theme);
         return ok(handle);
     }
     if (node.kind == d::NODE_BUTTON) {
@@ -143,15 +206,16 @@ fn create_node(node: &d::UiNode, parent: Int) -> Result<Int, Error> {
         if (text == 0) {
             return err(Error::new(d::out_of_memory_message()));
         }
-        let handle = backend::button_new(text);
+        let handle = backend::button_new(parent, text);
         backend::free_mem(text);
         if (handle == 0) {
             return err(Error::new(d::platform_message("button_new", 0)));
         }
+        apply_theme(node, handle, theme);
         return ok(handle);
     }
     if (node.kind == d::NODE_INPUT) {
-        let handle = backend::entry_new();
+        let handle = backend::entry_new(parent);
         if (handle == 0) {
             return err(Error::new(d::platform_message("entry_new", 0)));
         }
@@ -171,6 +235,7 @@ fn create_node(node: &d::UiNode, parent: Int) -> Result<Int, Error> {
             backend::entry_set_text(handle, value);
             backend::free_mem(value);
         }
+        apply_theme(node, handle, theme);
         return ok(handle);
     }
     if (node.kind == d::NODE_CHECK) {
@@ -178,16 +243,17 @@ fn create_node(node: &d::UiNode, parent: Int) -> Result<Int, Error> {
         if (text == 0) {
             return err(Error::new(d::out_of_memory_message()));
         }
-        let handle = backend::check_new(text);
+        let handle = backend::check_new(parent, text);
         backend::free_mem(text);
         if (handle == 0) {
             return err(Error::new(d::platform_message("check_new", 0)));
         }
         backend::check_set_active(handle, node.checked);
+        apply_theme(node, handle, theme);
         return ok(handle);
     }
     if (node.kind == d::NODE_TEXT) {
-        let handle = backend::text_view_new();
+        let handle = backend::text_view_new(parent);
         if (handle == 0) {
             return err(Error::new(d::platform_message("text_view_new", 0)));
         }
@@ -199,6 +265,7 @@ fn create_node(node: &d::UiNode, parent: Int) -> Result<Int, Error> {
             backend::text_view_set_text(handle, text, node.text.len());
             backend::free_mem(text);
         }
+        apply_theme(node, handle, theme);
         return ok(handle);
     }
     if (node.kind == d::NODE_COL || node.kind == d::NODE_ROW) {
@@ -206,15 +273,14 @@ fn create_node(node: &d::UiNode, parent: Int) -> Result<Int, Error> {
         if (node.kind == d::NODE_ROW) {
             orientation = 1;
         }
-        let handle = backend::box_new(orientation, node.gap);
-        if (handle == 0) {
-            return err(Error::new(d::platform_message("box_new", 0)));
+        let handle = backend::box_new(parent, orientation, node.gap);
+        if (handle != 0) {
+            apply_common(node, handle);
         }
-        apply_common(node, handle);
         return ok(handle);
     }
     if (node.kind == d::NODE_SPACE) {
-        let handle = backend::label_new(0);
+        let handle = backend::label_new(parent, 0);
         if (handle == 0) {
             return err(Error::new(d::platform_message("label_new", 0)));
         }
@@ -251,14 +317,14 @@ fn apply_common(node: &d::UiNode, handle: Int) -> Unit {
     return;
 }
 
-fn create_window_for(root: d::UiNode) -> Result<Int, Error> {
+fn create_window_for(root: d::UiNode, theme: &th::Theme) -> Result<Int, Error> {
     let tag = backend::backend_tag();
-    if (tag != "gtk") {
+    if (tag != "gtk" && tag != "win32") {
         return err(Error::new(d::not_supported_message("create_window")));
     }
     let handle = backend::window_new();
     if (handle == 0) {
-        return err(Error::new(d::platform_message("gtk_window_new", 0)));
+        return err(Error::new(d::platform_message("window_new", 0)));
     }
     if (root.text.len() > 0) {
         let title = backend::text_buffer(root.text);
@@ -268,9 +334,12 @@ fn create_window_for(root: d::UiNode) -> Result<Int, Error> {
         backend::window_set_title(handle, title);
         backend::free_mem(title);
     }
-    let width = pick_size(root.width, d::DEFAULT_WIDTH);
-    let height = pick_size(root.height, d::DEFAULT_HEIGHT);
+    // 窗体背景用主题的 surface 令牌，字号用主题 font_size。
+    backend::window_set_theme(handle, theme.surface, theme.font_size);
+    let width = pick_size(root.width, theme.window_width);
+    let height = pick_size(root.height, theme.window_height);
     backend::window_set_default_size(handle, width, height);
+    backend::window_center(handle);
     return ok(handle);
 }
 
@@ -284,7 +353,7 @@ fn pick_size(value: Int, fallback: Int) -> Int {
 // ---- 挂载 ----
 
 /// 把场景挂载到后端：按解析出的节点表创建窗口与控件树，返回句柄表。
-/// 顶层必须有且只有一个 `panel`。
+/// 顶层必须有且只有一个 `panel`；`panel theme=` 选择内置主题（缺省 `light`）。
 pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
     let total = d::scene_len(scene_nodes);
     if (total == 0) {
@@ -298,7 +367,8 @@ pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
             if (root.kind != d::NODE_PANEL) {
                 return err(Error::new(d::invalid_argument_message("scene must start with a `panel`")));
             }
-            let window = create_window_for(root);
+            let theme = th::theme_by_name(&root.theme);
+            let window = create_window_for(root, &theme);
             match (window) {
                 case err(e) => {
                     return err(e);
@@ -308,6 +378,9 @@ pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
                     out.width = root.width;
                     out.height = root.height;
                     out.title = root.text;
+                    out.theme = theme.name;
+                    out.window_width = pick_size(root.width, theme.window_width);
+                    out.window_height = pick_size(root.height, theme.window_height);
                     register(&var out, root.name, d::NODE_PANEL, handle, 0);
                     root_info.push(root);
                 }
@@ -320,6 +393,7 @@ pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
     if (out.root == 0) {
         return err(Error::new(d::platform_message("create_window", 0)));
     }
+    let active_theme = th::theme_by_name(&out.theme);
     // 深度栈决定每个节点的父容器。
     var stack: [Int] = [];
     stack.push(out.root);
@@ -340,18 +414,16 @@ pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
                         parent = out.root;
                     }
                 }
-                let created = create_node(&current, parent);
+                let created = create_node(&current, parent, &active_theme);
                 match (created) {
                     case err(e) => {
                         return err(e);
                     }
                     case ok(handle) => {
                         if (current.kind == d::NODE_COL || current.kind == d::NODE_ROW) {
-                            backend::container_add(parent, handle);
                             register(&var out, current.name, current.kind, handle, current.depth);
                             stack.push(handle);
                         } else {
-                            backend::container_add(parent, handle);
                             register(&var out, current.name, current.kind, handle, current.depth);
                         }
                     }
@@ -363,7 +435,178 @@ pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
         }
         i += 1;
     }
+    // 排布：win32 后端不自动布局，需按节点次序与尺寸请求显式给出坐标（gtk 后端
+    // 的 `widget_place` 是空实现，由 GTK 盒子自行排布）。
+    layout_pass(scene_nodes, &out);
     return ok(out);
+}
+
+/// 纵向布局常量：容器首行 y、左右外边距、行间距下限、控件默认尺寸。
+/// 取值来自主题令牌（`theme.tess`），不再是硬编码常量。
+fn layout_top(theme: &th::Theme) -> Int {
+    return theme.window_pad;
+}
+
+fn layout_margin(theme: &th::Theme) -> Int {
+    return theme.window_pad;
+}
+
+fn layout_min_gap(theme: &th::Theme) -> Int {
+    return theme.gap;
+}
+
+fn layout_default_width(theme: &th::Theme) -> Int {
+    return theme.button_width;
+}
+
+fn layout_default_height(theme: &th::Theme) -> Int {
+    return theme.control_height;
+}
+
+/// 按节点次序把控件自上而下排入所属容器（每层容器各自维护一个 y 光标）。
+///
+/// 状态数组按「层级索引 = 节点 depth」组织：索引 0 是顶层 `panel` 的层。节点的
+/// `pad` 作为该层的外边距、容器 `gap` 作为该层的行间距；`width` / `height` 为 0 时
+/// 取主题的节点默认尺寸（`theme::node_style`）。`col` 纵向排布（同一层 y 累加），
+/// `row` 横向排布（同一层 x 累加）。
+/// 状态以「值传递 + 返回新数组」更新（0.6.25 不支持数组下标赋值与 `&var` 深传回写）。
+fn layout_pass(scene_nodes: &d::UiScene, scene: &Scene) -> Unit {
+    let theme = th::theme_by_name(&scene.theme);
+    let total = d::scene_len(scene_nodes);
+    // 每层容器的排布状态：y 光标 / x 光标 / 行间距。
+    var ys: [Int] = [];
+    var xs: [Int] = [];
+    var gaps: [Int] = [];
+    ys.push(layout_top(&theme));
+    xs.push(layout_margin(&theme));
+    gaps.push(layout_min_gap(&theme));
+    var i = 1;
+    while (i < total) {
+        let node = d::scene_node(scene_nodes, i);
+        match (node) {
+            case some(current) => {
+                // 目标层：当前节点的父容器层（depth - 1，最小为 0）。
+                var level = current.depth - 1;
+                if (level < 0) {
+                    level = 0;
+                }
+                // 把状态裁到该层（更深的层丢弃）。
+                while (ys.len() > level + 1) {
+                    ys.pop();
+                    xs.pop();
+                    gaps.pop();
+                }
+                // 更深的层还没建立时用默认值补齐。
+                while (ys.len() <= level) {
+                    ys.push(layout_top(&theme));
+                    xs.push(layout_margin(&theme));
+                    gaps.push(layout_min_gap(&theme));
+                }
+                var y = layout_top(&theme);
+                var x = layout_margin(&theme);
+                var gap = layout_min_gap(&theme);
+                match (ys.get(level)) {
+                    case some(top) => {
+                        y = top;
+                    }
+                    case none => {
+                        y = layout_top(&theme);
+                    }
+                }
+                match (xs.get(level)) {
+                    case some(left) => {
+                        x = left;
+                    }
+                    case none => {
+                        x = layout_margin(&theme);
+                    }
+                }
+                match (gaps.get(level)) {
+                    case some(value) => {
+                        gap = value;
+                    }
+                    case none => {
+                        gap = layout_min_gap(&theme);
+                    }
+                }
+                let handle = handle_of_quiet(scene, current.name);
+                let code = node_style_code(&current);
+                let style = th::node_style(current.kind, &theme, code);
+                var width = current.width;
+                var height = current.height;
+                if (width <= 0) {
+                    width = style.width;
+                }
+                if (height <= 0) {
+                    height = style.height;
+                }
+                if (width <= 0) {
+                    width = layout_default_width(&theme);
+                }
+                if (height <= 0) {
+                    height = layout_default_height(&theme);
+                }
+                if (handle != 0) {
+                    backend::widget_place(handle, x, y, width, height);
+                }
+                // 推进该层的光标：col 纵向累加 y，row 横向累加 x。
+                if (current.kind == d::NODE_ROW) {
+                    xs = replaced(xs, level, x + width + gap);
+                    // 子层与父层同一行。
+                    ys = replaced(ys, level, y);
+                } else {
+                    ys = replaced(ys, level, y + height + gap);
+                    xs = replaced(xs, level, x);
+                }
+                // 为容器自身建立子层状态（容器 `pad` 优先于主题默认值）。
+                var child_x = x;
+                if (current.kind == d::NODE_COL || current.kind == d::NODE_ROW) {
+                    child_x = x + current.pad;
+                }
+                let child_y = y + height + gap;
+                ys.push(child_y);
+                xs.push(child_x);
+                var child_gap = current.gap;
+                if (child_gap <= 0) {
+                    child_gap = layout_min_gap(&theme);
+                }
+                gaps.push(child_gap);
+            }
+            case none => {
+                return;
+            }
+        }
+        i += 1;
+    }
+    return;
+}
+
+/// 生成把第 level 项替换为 value 的新数组（0.6.25 不支持数组下标赋值）。
+fn replaced(items: [Int], level: Int, value: Int) -> [Int] {
+    var out: [Int] = [];
+    var i = 0;
+    while (i < items.len()) {
+        if (i == level) {
+            out.push(value);
+        } else {
+            out.push(items[i]);
+        }
+        i += 1;
+    }
+    return out;
+}
+
+/// 按名字取句柄，未登记时返回 0（布局用，不报错）。
+fn handle_of_quiet(scene: &Scene, name: String) -> Int {
+    let found = find(scene, &name);
+    match (found) {
+        case some(entry) => {
+            return entry.handle;
+        }
+        case none => {
+            return 0;
+        }
+    }
 }
 
 /// 场景挂载后显示全部控件。
@@ -528,4 +771,35 @@ pub fn click(scene: &Scene, name: &String) -> Result<Unit, Error> {
             return err(Error::new(d::not_found_message(format("control `{}`", target))));
         }
     }
+}
+
+/// 场景挂载后跑事件循环，直到根窗体被关闭（`closed`）或收到退出请求。
+///
+/// 返回 0（正常退出：窗体已关闭）。gtk 后端用 `gtk_main_iteration_do` 轮询，win32
+/// 后端用 `PeekMessage` 泵；两端都以「根窗体是否仍存在」为退出条件，因此关闭窗口
+/// 即结束循环，无需回调。
+pub fn run_until_closed(scene: &Scene) -> Result<Unit, Error> {
+    let root = scene.root;
+    if (root == 0) {
+        return err(Error::new(d::closed_message("scene root")));
+    }
+    show(scene)?;
+    var running = true;
+    while (running) {
+        if (!backend::widget_exists(root)) {
+            running = false;
+            continue;
+        }
+        backend::pump_once();
+    }
+    return ok(());
+}
+
+/// 根窗体当前是否仍存在。
+pub fn is_alive(scene: &Scene) -> Bool {
+    let root = scene.root;
+    if (root == 0) {
+        return false;
+    }
+    return backend::widget_exists(root);
 }

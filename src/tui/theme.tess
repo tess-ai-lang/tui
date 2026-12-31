@@ -1,0 +1,404 @@
+// Tess.Tui 纯逻辑层 — 标准美化界面样式（主题设计令牌）
+//
+// 本模块只包含与平台无关的样式数据：设计令牌（Design Token）、内置主题（light / dark）、
+// 每类 UI 节点的默认样式表（node_style）与受控样式名（STYLE_*）。不声明任何 extern，
+// 可被 tessc test 直接单测。
+//
+// 设计原则：
+// - **一套令牌、所有后端**：颜色/间距/字号/圆角/控件尺寸只在这里定义，win32 与 gtk 后端
+//   各自落地，场景描述完全不感知平台；
+// - **默认可美化**：节点不写任何样式属性时也套用标准样式（本模块的默认值），因此
+//   「写个 panel 就有像样的窗体」；
+// - **受控取值**：主题名与样式名是有限集合，未知值在解析期一律 parse error（零歧义），
+//   theme_by_name 只在运行期做防御性回退（回退到 light）。
+//
+// 主题令牌语义（token 名是稳定的公开契约，供 theme_color() 导出查询）：
+//   text / muted / surface / border / accent / accent_text / danger / danger_text
+
+import std::string;
+import "domain.tess" as d;
+
+// ---- 内置主题 ----
+
+pub const THEME_NONE: Int = 0;
+pub const THEME_LIGHT: Int = 1;
+pub const THEME_DARK: Int = 2;
+
+/// 主题名 → 主题代码；未知返回 `THEME_NONE`。
+pub fn theme_code(name: &String) -> Int {
+    let word = name.to_string();
+    if (word == "light") {
+        return THEME_LIGHT;
+    }
+    if (word == "dark") {
+        return THEME_DARK;
+    }
+    return THEME_NONE;
+}
+
+/// 主题代码 → 主题名；未知返回空串。
+pub fn theme_name(code: Int) -> String {
+    if (code == THEME_LIGHT) {
+        return "light";
+    }
+    if (code == THEME_DARK) {
+        return "dark";
+    }
+    return "";
+}
+
+/// 全部内置主题名（逗号分隔，供导出层与文档查询）。
+pub fn theme_names() -> String {
+    return "light,dark";
+}
+
+/// 主题是否受支持。
+pub fn theme_is_known(name: &String) -> Bool {
+    return theme_code(name) != THEME_NONE;
+}
+
+// ---- 设计令牌 ----
+
+/// 一套主题的设计令牌（不可变值对象；由 light_theme / dark_theme 构造）。
+pub struct Theme {
+    pub var name: String,
+    pub var text: Int,
+    pub var muted: Int,
+    pub var surface: Int,
+    pub var border: Int,
+    pub var accent: Int,
+    pub var accent_text: Int,
+    pub var danger: Int,
+    pub var danger_text: Int,
+    pub var pad: Int,
+    pub var gap: Int,
+    pub var window_pad: Int,
+    pub var font_size: Int,
+    pub var font_title: Int,
+    pub var window_width: Int,
+    pub var window_height: Int,
+    pub var control_height: Int,
+    pub var label_height: Int,
+    pub var button_width: Int,
+    pub var input_width: Int,
+    pub var radius: Int,
+}
+
+/// 浅色主题（默认）：中性灰底 + 蓝色主强调色，适合长时间阅读的办公界面。
+pub fn light_theme() -> Theme {
+    let theme = Theme {
+        name: "light",
+        text: d::colorref(28, 32, 38),
+        muted: d::colorref(108, 118, 130),
+        surface: d::colorref(246, 247, 249),
+        border: d::colorref(214, 219, 226),
+        accent: d::colorref(31, 106, 214),
+        accent_text: d::colorref(255, 255, 255),
+        danger: d::colorref(197, 48, 48),
+        danger_text: d::colorref(255, 255, 255),
+        pad: 16,
+        gap: 12,
+        window_pad: 16,
+        font_size: 14,
+        font_title: 18,
+        window_width: d::DEFAULT_WIDTH,
+        window_height: d::DEFAULT_HEIGHT,
+        control_height: 30,
+        label_height: 22,
+        button_width: 120,
+        input_width: 280,
+        radius: 6,
+    };
+    return theme;
+}
+
+/// 深色主题：低亮度底 + 高对比文字，适合全屏/夜间场景。
+pub fn dark_theme() -> Theme {
+    let theme = Theme {
+        name: "dark",
+        text: d::colorref(232, 236, 241),
+        muted: d::colorref(150, 160, 172),
+        surface: d::colorref(30, 33, 39),
+        border: d::colorref(60, 66, 76),
+        accent: d::colorref(76, 141, 240),
+        accent_text: d::colorref(16, 18, 22),
+        danger: d::colorref(226, 84, 84),
+        danger_text: d::colorref(16, 18, 22),
+        pad: 16,
+        gap: 12,
+        window_pad: 16,
+        font_size: 14,
+        font_title: 18,
+        window_width: d::DEFAULT_WIDTH,
+        window_height: d::DEFAULT_HEIGHT,
+        control_height: 30,
+        label_height: 22,
+        button_width: 120,
+        input_width: 280,
+        radius: 6,
+    };
+    return theme;
+}
+
+/// 按名字取主题；未知或空名回退到 `light`（运行期防御，解析期由 theme_code 拦住）。
+pub fn theme_by_name(name: &String) -> Theme {
+    let code = theme_code(name);
+    if (code == THEME_DARK) {
+        return dark_theme();
+    }
+    return light_theme();
+}
+
+/// 主题代码取主题；未知回退到 `light`。
+pub fn theme_by_code(code: Int) -> Theme {
+    if (code == THEME_DARK) {
+        return dark_theme();
+    }
+    return light_theme();
+}
+
+/// 主题令牌名 → COLORREF；未知令牌返回 `0`（供导出层与文档查询）。
+///
+/// 令牌：text / muted / surface / border / accent / accent_text / danger / danger_text。
+pub fn theme_color(theme: &Theme, token: &String) -> Int {
+    let word = token.to_string();
+    if (word == "text") {
+        return theme.text;
+    }
+    if (word == "muted") {
+        return theme.muted;
+    }
+    if (word == "surface") {
+        return theme.surface;
+    }
+    if (word == "border") {
+        return theme.border;
+    }
+    if (word == "accent") {
+        return theme.accent;
+    }
+    if (word == "accent_text") {
+        return theme.accent_text;
+    }
+    if (word == "danger") {
+        return theme.danger;
+    }
+    if (word == "danger_text") {
+        return theme.danger_text;
+    }
+    return 0;
+}
+
+/// 主题令牌名 → COLORREF 的名字版入口（导出层用；主题名与令牌名都是字符串）。
+pub fn theme_token_color(theme_name_text: &String, token: &String) -> Int {
+    let theme = theme_by_name(theme_name_text);
+    return theme_color(&theme, token);
+}
+
+// ---- 受控样式名 ----
+
+pub const STYLE_NONE: Int = 0;
+pub const STYLE_DEFAULT: Int = 1;
+pub const STYLE_TITLE: Int = 2;
+pub const STYLE_MUTED: Int = 3;
+pub const STYLE_PRIMARY: Int = 4;
+pub const STYLE_DANGER: Int = 5;
+
+/// 样式名 → 样式代码；未知返回 `STYLE_NONE`。
+pub fn style_code(name: &String) -> Int {
+    let word = name.to_string();
+    if (word == "default") {
+        return STYLE_DEFAULT;
+    }
+    if (word == "title") {
+        return STYLE_TITLE;
+    }
+    if (word == "muted") {
+        return STYLE_MUTED;
+    }
+    if (word == "primary") {
+        return STYLE_PRIMARY;
+    }
+    if (word == "danger") {
+        return STYLE_DANGER;
+    }
+    return STYLE_NONE;
+}
+
+/// 样式代码 → 样式名；未知返回空串。
+pub fn style_name(code: Int) -> String {
+    if (code == STYLE_DEFAULT) {
+        return "default";
+    }
+    if (code == STYLE_TITLE) {
+        return "title";
+    }
+    if (code == STYLE_MUTED) {
+        return "muted";
+    }
+    if (code == STYLE_PRIMARY) {
+        return "primary";
+    }
+    if (code == STYLE_DANGER) {
+        return "danger";
+    }
+    return "";
+}
+
+/// 样式名是否受支持。
+pub fn style_is_known(name: &String) -> Bool {
+    return style_code(name) != STYLE_NONE;
+}
+
+/// 样式是否适用于该节点类型（未知样式一律不适用）。
+///
+/// 规则：`title` 只用于 `label`；`muted` 用于 `label` / `text`；`primary` / `danger`
+/// 用于 `button`；`default` 对全部节点有效。
+pub fn style_allows(kind: Int, code: Int) -> Bool {
+    if (code == STYLE_DEFAULT) {
+        return true;
+    }
+    if (code == STYLE_TITLE) {
+        return kind == d::NODE_LABEL;
+    }
+    if (code == STYLE_MUTED) {
+        return kind == d::NODE_LABEL || kind == d::NODE_TEXT;
+    }
+    if (code == STYLE_PRIMARY || code == STYLE_DANGER) {
+        return kind == d::NODE_BUTTON;
+    }
+    return false;
+}
+
+/// 样式是否渲染为「强调填充」（按钮实心色块）：`primary` 与 `danger`。
+pub fn style_is_filled(code: Int) -> Bool {
+    return code == STYLE_PRIMARY || code == STYLE_DANGER;
+}
+
+// ---- 节点默认样式 ----
+
+/// 一类节点的默认样式（由主题令牌派生；`has_style` 为 false 时后端用控件原生外观）。
+pub struct NodeStyle {
+    pub var kind: Int,
+    pub var width: Int,
+    pub var height: Int,
+    pub var pad: Int,
+    pub var gap: Int,
+    pub var font: Int,
+    pub var bold: Bool,
+    pub var text_color: Int,
+    pub var back_color: Int,
+    pub var filled: Bool,
+    pub var align: Int,
+}
+
+/// 节点默认样式；`style` 为样式代码（`STYLE_NONE` 视作 `STYLE_DEFAULT`）。
+pub fn node_style(kind: Int, theme: &Theme, style: Int) -> NodeStyle {
+    var out = NodeStyle {
+        kind: kind,
+        width: 0,
+        height: theme.control_height,
+        pad: theme.pad,
+        gap: theme.gap,
+        font: theme.font_size,
+        bold: false,
+        text_color: theme.text,
+        back_color: 0,
+        filled: false,
+        align: 0,
+    };
+    if (kind == d::NODE_PANEL) {
+        out.height = theme.window_height;
+        out.pad = theme.window_pad;
+        out.back_color = theme.surface;
+        return out;
+    }
+    if (kind == d::NODE_COL || kind == d::NODE_ROW) {
+        out.height = 0;
+        return out;
+    }
+    if (kind == d::NODE_LABEL) {
+        out.height = theme.label_height;
+        out.align = 1;
+    }
+    if (kind == d::NODE_BUTTON) {
+        out.width = theme.button_width;
+        out.pad = 12;
+    }
+    if (kind == d::NODE_INPUT) {
+        out.width = theme.input_width;
+    }
+    if (kind == d::NODE_CHECK) {
+        out.width = 0;
+        out.height = theme.control_height - 4;
+        out.text_color = theme.text;
+    }
+    if (kind == d::NODE_TEXT) {
+        out.width = theme.input_width + theme.gap * 8;
+        out.height = theme.control_height * 4;
+    }
+    if (kind == d::NODE_SPACE) {
+        out.width = theme.gap;
+        out.height = theme.gap;
+    }
+    return apply_style(out, theme, style);
+}
+
+/// 叠加样式（`title` / `muted` / `primary` / `danger`）到默认样式上。
+pub fn apply_style(base: NodeStyle, theme: &Theme, style: Int) -> NodeStyle {
+    var out = base;
+    if (style == STYLE_TITLE) {
+        out.font = theme.font_title;
+        out.bold = true;
+        out.text_color = theme.text;
+        out.height = theme.label_height + 8;
+        return out;
+    }
+    if (style == STYLE_MUTED) {
+        out.text_color = theme.muted;
+        return out;
+    }
+    if (style == STYLE_PRIMARY) {
+        out.filled = true;
+        out.text_color = theme.accent_text;
+        out.back_color = theme.accent;
+        return out;
+    }
+    if (style == STYLE_DANGER) {
+        out.filled = true;
+        out.text_color = theme.danger_text;
+        out.back_color = theme.danger;
+        return out;
+    }
+    return out;
+}
+
+/// 节点关键字 + 主题名 → 该节点的默认样式摘要（供导出层与文档查询）。
+/// 未知节点返回空串；未知主题回退 `light`。
+pub fn node_style_name(kind_keyword: &String, theme_name_text: &String) -> String {
+    let kind = d::node_code(kind_keyword);
+    if (kind == d::NODE_NONE) {
+        return "";
+    }
+    let theme = theme_by_name(theme_name_text);
+    let style = node_style(kind, &theme, STYLE_DEFAULT);
+    return format("kind={};width={};height={};pad={};gap={};font={};text={}", d::node_keyword(kind), style.width, style.height, style.pad, style.gap, style.font, color_hex(style.text_color));
+}
+
+/// COLORREF → `#RRGGBB`（大写十六进制，便于回显与文档）。
+pub fn color_hex(color: Int) -> String {
+    let red = color & 0xFF;
+    let green = (color >> 8) & 0xFF;
+    let blue = (color >> 16) & 0xFF;
+    return "#" + hex_pair(red) + hex_pair(green) + hex_pair(blue);
+}
+
+/// 通道值 → 两位大写十六进制。
+pub fn hex_pair(value: Int) -> String {
+    let digits = "0123456789ABCDEF";
+    let high = (value >> 4) & 0xF;
+    let low = value & 0xF;
+    let hi = string::byte_slice(digits, high, high + 1);
+    let lo = string::byte_slice(digits, low, low + 1);
+    return hi + lo;
+}

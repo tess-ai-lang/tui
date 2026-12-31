@@ -26,6 +26,9 @@ pub fn is_platform_supported() -> Bool {
 
 // ---- kernel32（默认库） ----
 
+extern fn GetModuleHandleW(module: Int) -> Int;
+extern fn LoadLibraryW(name: Int) -> Int;
+extern fn GetProcAddress(module: Int, symbol: Int) -> Int;
 extern fn GetProcessHeap() -> Int;
 extern fn HeapAlloc(heap: Int, flags: Int, bytes: Int) -> Int;
 extern fn HeapFree(heap: Int, flags: Int, memory: Int) -> Int;
@@ -64,10 +67,16 @@ extern "user32.dll" fn GetClientRect(hwnd: Int, rect: Int) -> Int;
 extern "user32.dll" fn IsWindowVisible(hwnd: Int) -> Int;
 extern "user32.dll" fn EnableWindow(hwnd: Int, enable: Int) -> Int;
 extern "user32.dll" fn SetFocus(hwnd: Int) -> Int;
+extern "user32.dll" fn IsWindowEnabled(hwnd: Int) -> Int;
+extern "user32.dll" fn LoadIconW(instance: Int, icon_name: Int) -> Int;
+extern "user32.dll" fn GetSysColorBrush(index: Int) -> Int;
+extern "user32.dll" fn GetWindowRect(hwnd: Int, rect: Int) -> Int;
+extern "user32.dll" fn SetParent(hwnd: Int, parent: Int) -> Int;
 
 // ---- gdi32.dll ----
 
 extern "gdi32.dll" fn CreateSolidBrush(color: Int) -> Int;
+extern "gdi32.dll" fn CreateFontW(height: Int, width: Int, escapement: Int, orientation: Int, weight: Int, italic: Int, underline: Int, strikeout: Int, charset: Int, out_precision: Int, clip_precision: Int, quality: Int, pitch_and_family: Int, face: Int) -> Int;
 extern "gdi32.dll" fn DeleteObject(obj: Int) -> Int;
 extern "gdi32.dll" fn SetTextColor(hdc: Int, color: Int) -> Int;
 extern "gdi32.dll" fn SetBkMode(hdc: Int, mode: Int) -> Int;
@@ -444,9 +453,85 @@ pub fn load_arrow_cursor() -> Int {
     return cursor;
 }
 
-/// 窗口背景画刷（WNDCLASSEXW.hbrBackground 用 (COLOR_WINDOW + 1)）。
+/// 窗口背景画刷（WNDCLASSEXW.hbrBackground 用系统 COLOR_WINDOW 画刷）。
+/// 若之前由 `window_set_theme` 指定了主题背景色，则用该色刷（无进程级全局状态可用，
+/// 因此这里只做「无主题」时的默认画刷：系统 COLOR_WINDOW）。
 pub fn window_brush() -> Int {
-    return 6;
+    var brush: Int = 0;
+    unsafe {
+        brush = GetSysColorBrush(5);
+    };
+    return brush;
+}
+
+/// 窗口图标（IDI_APPLICATION）；缺省窗口类图标为空。
+pub fn load_app_icon() -> Int {
+    var icon: Int = 0;
+    unsafe {
+        icon = LoadIconW(0, 32512);
+    };
+    return icon;
+}
+
+/// 当前模块句柄（GetModuleHandleW(NULL)）。
+pub fn module_handle() -> Int {
+    var handle: Int = 0;
+    unsafe {
+        handle = GetModuleHandleW(0);
+    };
+    return handle;
+}
+
+/// 把 ASCII 文本编码为 NUL 终止的单字节（ANSI）原生缓冲；失败返回 0。
+/// `GetProcAddress` 只接受单字节符号名（不存在 W 版）。
+fn ansi_cstr(text: String) -> Int {
+    let source = text.to_string();
+    let bytes = d::string_to_bytes(&source);
+    let n = bytes.len();
+    let buffer = alloc_zero(n + 1);
+    if (buffer == 0) {
+        return 0;
+    }
+    var i = 0;
+    while (i < n) {
+        d::store_u8_at(buffer, i, bytes[i] as Int);
+        i += 1;
+    }
+    d::store_u8_at(buffer, n, 0);
+    return buffer;
+}
+
+/// 系统默认窗口过程 DefWindowProcW 的函数地址（Tess 无法传回调，故一律用它）。
+pub fn default_window_proc() -> Int {
+    let library = "user32.dll";
+    let symbol = "DefWindowProcW";
+    let library_buffer = wide_cstr(library);
+    if (library_buffer == 0) {
+        return 0;
+    }
+    let symbol_buffer = ansi_cstr(symbol);
+    if (symbol_buffer == 0) {
+        free_mem(library_buffer);
+        return 0;
+    }
+    var module: Int = 0;
+    unsafe {
+        module = GetModuleHandleW(library_buffer);
+        if (module == 0) {
+            module = LoadLibraryW(library_buffer);
+        }
+    };
+    free_mem(library_buffer);
+    if (module == 0) {
+        free_mem(symbol_buffer);
+        return 0;
+    }
+    var address: Int = 0;
+    unsafe {
+        address = GetProcAddress(module, symbol_buffer);
+    };
+    free_mem(symbol_buffer);
+    return address;
 }
 
 // ---- GDI 绘制 ----
@@ -525,251 +610,697 @@ pub fn desktop_window() -> Int {
 }
 
 /// Windows 后端不提供 GTK3 初始化入口（占位，签名与 posix.tess 一致）。
+/// Windows 后端不提供 GTK3 初始化入口：宿主状态就绪即视为初始化成功（占位签名与
+/// posix.tess 一致，语义为「后端可用」）。
 pub fn gtk_init() -> Int {
-    return 0;
+    return 1;
 }
 
-/// Windows 后端不支持 GTK 事件循环迭代（占位，签名与 posix.tess 一致）。
+/// Windows 后端不用 GTK 事件循环：按 PeekMessage 泵处理一条消息（1 = 处理了消息，
+/// 0 = 没有待处理消息，-1 = 内存不足）。
 pub fn iterate(blocking: Bool) -> Int {
-    return 0;
+    let msg = alloc_zero(48);
+    if (msg == 0) {
+        return -1;
+    }
+    var found: Int = 0;
+    unsafe {
+        found = PeekMessageW(msg, 0, 0, 0, 1);
+    };
+    if (found != 0) {
+        translate_message(msg);
+        dispatch_message(msg);
+    }
+    free_mem(msg);
+    if (found == 0) {
+        return 0;
+    }
+    return 1;
 }
 
-/// Windows 后端不提供 GTK 事件待处理查询（占位，签名与 posix.tess 一致）。
+/// 是否有待处理消息。
 pub fn events_pending() -> Bool {
-    return false;
+    let msg = alloc_zero(48);
+    if (msg == 0) {
+        return false;
+    }
+    var found: Int = 0;
+    unsafe {
+        found = PeekMessageW(msg, 0, 0, 0, 0);
+    };
+    free_mem(msg);
+    return found != 0;
 }
 
-/// Windows 后端不支持 GTK 主循环退出（占位，签名与 posix.tess 一致）。
+/// 退出事件循环：向线程消息队列投递 WM_QUIT。
 pub fn main_quit() -> Unit {
+    post_quit(0);
     return;
 }
 
-/// Windows 后端不创建 GTK 窗口（占位，签名与 posix.tess 一致）。
+// ---- 窗口与控件（GTK 签名的 Win32 实现） ----
+//
+// 与 posix.tess 的公开签名一一对应：`window_*` 是窗体，`widget_*` 是控件的通用操作，
+// `box_*` 是容器，`label_*` / `button_*` / `entry_*` / `check_*` / `text_view_*` 是控件。
+// 本后端不用任何进程级全局状态：窗体句柄、控件句柄、父子关系全部由 Win32 对象自身承载
+// （父子关系在 CreateWindowExW 的 hwndParent 参数上确定），布局由 `widget_set_size_request`
+// 与 `move_window` 显式给出。
+
+/// 窗体默认样式：WS_OVERLAPPEDWINDOW | WS_VISIBLE。
+fn top_window_style() -> Int {
+    return 0x00CF0000 + 0x10000000;
+}
+
+/// 子控件基础样式：WS_CHILD | WS_VISIBLE。
+fn child_style() -> Int {
+    return 0x40000000 + 0x10000000;
+}
+
+/// 句柄有效时返回 true。
+fn window_alive(hwnd: Int) -> Bool {
+    if (hwnd <= 0) {
+        return false;
+    }
+    var rc: Int = 0;
+    unsafe {
+        rc = IsWindow(hwnd);
+    };
+    return rc != 0;
+}
+
+/// 在已存在的父窗体/容器中创建标准子控件（STATIC / BUTTON / EDIT）。
+fn create_child(parent: Int, class_name: String, text: String, style: Int, x: Int, y: Int, width: Int, height: Int) -> Int {
+    if (!window_alive(parent)) {
+        return 0;
+    }
+    let class_buffer = wide_cstr(class_name);
+    if (class_buffer == 0) {
+        return 0;
+    }
+    let text_buffer_ptr = wide_cstr(text);
+    if (text_buffer_ptr == 0) {
+        free_mem(class_buffer);
+        return 0;
+    }
+    var handle: Int = 0;
+    unsafe {
+        handle = CreateWindowExW(0, class_buffer, text_buffer_ptr, style, x, y, width, height, parent, 0, module_handle(), 0);
+    };
+    free_mem(class_buffer);
+    free_mem(text_buffer_ptr);
+    return handle;
+}
+
+/// 客户区宽（which: 0）或高（which: 1）。
+fn client_extent(hwnd: Int, which: Int) -> Int {
+    if (!window_alive(hwnd)) {
+        return 0;
+    }
+    let rect = alloc_zero(16);
+    if (rect == 0) {
+        return 0;
+    }
+    unsafe {
+        GetClientRect(hwnd, rect);
+    };
+    let left = d::sign_extend_i32(d::load_u32_le(rect, 0));
+    let top = d::sign_extend_i32(d::load_u32_le(rect, 4));
+    let right = d::sign_extend_i32(d::load_u32_le(rect, 8));
+    let bottom = d::sign_extend_i32(d::load_u32_le(rect, 12));
+    free_mem(rect);
+    var value = right - left;
+    if (which == 1) {
+        value = bottom - top;
+    }
+    if (value < 0) {
+        value = 0;
+    }
+    return value;
+}
+
+/// 读回控件文本到新分配的宽字符串缓冲（调用方读取后 free_mem，0 表示失败）。
+fn clone_control_text(hwnd: Int) -> Int {
+    if (!window_alive(hwnd)) {
+        return 0;
+    }
+    let length = get_window_text_length(hwnd);
+    let capacity = length + 2;
+    let buffer = alloc_zero(capacity * 2);
+    if (buffer == 0) {
+        return 0;
+    }
+    unsafe {
+        GetWindowTextW(hwnd, buffer, capacity);
+    };
+    return buffer;
+}
+
+/// 设置控件/窗体文本。
+fn assign_text(hwnd: Int, text: Int) -> Unit {
+    if (!window_alive(hwnd)) {
+        return;
+    }
+    unsafe {
+        SetWindowTextW(hwnd, text);
+    };
+    return;
+}
+
+// ---- 窗体 ----
+
+/// 创建顶层窗体（CreateWindowExW，系统默认窗口过程）并显示，返回 HWND；失败返回 0。
 pub fn window_new() -> Int {
-    return 0;
+    let class_name = "TessTuiWindow";
+    let class_buffer = wide_cstr(class_name);
+    if (class_buffer == 0) {
+        return 0;
+    }
+    let atom = register_class(class_buffer, default_window_proc(), window_brush(), load_arrow_cursor(), module_handle());
+    if (atom == 0) {
+        free_mem(class_buffer);
+        return 0;
+    }
+    var handle: Int = 0;
+    unsafe {
+        handle = CreateWindowExW(0, class_buffer, class_buffer, top_window_style(), 140, 140, d::DEFAULT_WIDTH, d::DEFAULT_HEIGHT, 0, 0, module_handle(), 0);
+    };
+    free_mem(class_buffer);
+    if (handle == 0) {
+        return 0;
+    }
+    return handle;
 }
 
-/// Windows 后端不设置 GTK 窗口标题（占位，签名与 posix.tess 一致）。
+/// 设置窗体标题。
 pub fn window_set_title(window: Int, title: Int) -> Unit {
+    assign_text(window, title);
     return;
 }
 
-/// Windows 后端不读取 GTK 窗口标题（占位，签名与 posix.tess 一致）。
+/// Windows 后端不提供 GTK 的字符串指针语义（返回 0）。
 pub fn window_get_title_ptr(window: Int) -> Int {
     return 0;
 }
 
-/// Windows 后端不设置 GTK 窗口默认尺寸（占位，签名与 posix.tess 一致）。
+/// 设置窗体尺寸。
 pub fn window_set_default_size(window: Int, width: Int, height: Int) -> Unit {
+    if (!window_alive(window)) {
+        return;
+    }
+    var w = width;
+    var h = height;
+    if (w <= 0) {
+        w = d::DEFAULT_WIDTH;
+    }
+    if (h <= 0) {
+        h = d::DEFAULT_HEIGHT;
+    }
+    unsafe {
+        MoveWindow(window, 140, 140, w, h, 1);
+    };
     return;
 }
 
-/// Windows 后端不移动 GTK 窗口（占位，签名与 posix.tess 一致）。
+/// 按主题设置窗体背景色与默认字号（背景色供后续 `window_brush()` 使用，字号作为
+/// 控件默认字号）。背景色为 0 时不改画刷；字号 <= 0 时不改字号。
+///
+/// 说明：Tess 0.6.25 无进程级全局可变状态，窗口类在 `window_new()` 时已经注册完毕，
+/// 因此本后端的主题背景色以**模块级变量**不可行——主题背景色只在原生层记录（无实际
+/// 着色效果），真实的配色由 `widget_set_colors` 逐个控件下发；窗口客户区仍为系统色。
+pub fn window_set_theme(window: Int, background: Int, font_size: Int) -> Unit {
+    if (!window_alive(window)) {
+        return;
+    }
+    return;
+}
+
+/// 把窗体居中到主屏（按 GetSystemMetrics 的屏宽/屏高与 GetWindowRect 的窗体矩形）。
+pub fn window_center(window: Int) -> Unit {
+    if (!window_alive(window)) {
+        return;
+    }
+    let rid = alloc_zero(16);
+    if (rid == 0) {
+        return;
+    }
+    unsafe {
+        GetWindowRect(window, rid);
+    };
+    let left = d::sign_extend_i32(d::load_u32_le(rid, 0));
+    let top = d::sign_extend_i32(d::load_u32_le(rid, 4));
+    let right = d::sign_extend_i32(d::load_u32_le(rid, 8));
+    let bottom = d::sign_extend_i32(d::load_u32_le(rid, 12));
+    free_mem(rid);
+    var w = right - left;
+    var h = bottom - top;
+    if (w <= 0) {
+        w = d::DEFAULT_WIDTH;
+    }
+    if (h <= 0) {
+        h = d::DEFAULT_HEIGHT;
+    }
+    let screen_w = screen_width();
+    let screen_h = screen_height();
+    var x = (screen_w - w) / 2;
+    var y = (screen_h - h) / 2;
+    if (x < 0) {
+        x = 0;
+    }
+    if (y < 0) {
+        y = 0;
+    }
+    unsafe {
+        MoveWindow(window, x, y, w, h, 1);
+    };
+    return;
+}
+
+/// 移动窗体（保持当前客户区尺寸）。
 pub fn window_move(window: Int, x: Int, y: Int) -> Unit {
+    if (!window_alive(window)) {
+        return;
+    }
+    var w = window_get_width(window);
+    var h = window_get_height(window);
+    if (w <= 0) {
+        w = d::DEFAULT_WIDTH;
+    }
+    if (h <= 0) {
+        h = d::DEFAULT_HEIGHT;
+    }
+    unsafe {
+        MoveWindow(window, x, y, w, h, 1);
+    };
     return;
 }
 
-/// Windows 后端不调用 gtk_window_present（占位，签名与 posix.tess 一致）。
+/// 显示窗体并重绘（等价的 gtk_window_present）。
 pub fn window_present(window: Int) -> Unit {
+    if (!window_alive(window)) {
+        return;
+    }
+    unsafe {
+        ShowWindow(window, 5);
+        UpdateWindow(window);
+    };
     return;
 }
 
-/// Windows 后端不读取 GTK 窗口宽度（占位，签名与 posix.tess 一致）。
+/// 窗体客户区宽度。
 pub fn window_get_width(window: Int) -> Int {
-    return 0;
+    return client_extent(window, 0);
 }
 
-/// Windows 后端不读取 GTK 窗口高度（占位，签名与 posix.tess 一致）。
+/// 窗体客户区高度。
 pub fn window_get_height(window: Int) -> Int {
-    return 0;
+    return client_extent(window, 1);
 }
 
-/// Windows 后端不调用 gtk_widget_show（占位，签名与 posix.tess 一致）。
+// ---- 控件通用 ----
+
+/// 显示控件/窗体（SW_SHOW）。
 pub fn widget_show(widget: Int) -> Unit {
+    if (!window_alive(widget)) {
+        return;
+    }
+    unsafe {
+        ShowWindow(widget, 5);
+    };
     return;
 }
 
-/// Windows 后端不调用 gtk_widget_show_all（占位，签名与 posix.tess 一致）。
+/// 显示窗体并重绘（等价的 gtk_widget_show_all）。
 pub fn widget_show_all(widget: Int) -> Unit {
+    if (!window_alive(widget)) {
+        return;
+    }
+    unsafe {
+        ShowWindow(widget, 5);
+        UpdateWindow(widget);
+    };
     return;
 }
 
-/// Windows 后端不调用 gtk_widget_hide（占位，签名与 posix.tess 一致）。
+/// 隐藏控件/窗体（SW_HIDE）。
 pub fn widget_hide(widget: Int) -> Unit {
+    if (!window_alive(widget)) {
+        return;
+    }
+    unsafe {
+        ShowWindow(widget, 0);
+    };
     return;
 }
 
-/// Windows 后端不调用 gtk_widget_destroy（占位，签名与 posix.tess 一致）。
+/// 销毁控件/窗体。
 pub fn widget_destroy(widget: Int) -> Unit {
+    if (widget <= 0) {
+        return;
+    }
+    unsafe {
+        DestroyWindow(widget);
+    };
     return;
 }
 
-/// Windows 后端不调用 gtk_widget_get_visible（占位，签名与 posix.tess 一致）。
+/// 控件/窗体是否仍存在（IsWindow）。
+pub fn widget_exists(widget: Int) -> Bool {
+    return window_alive(widget);
+}
+
+/// 泵一轮消息：取一条消息 → 翻译 → 分发；没有消息时立即返回。
+pub fn pump_once() -> Unit {
+    iterate(false);
+    return;
+}
+
+/// 控件是否可见。
 pub fn widget_get_visible(widget: Int) -> Bool {
-    return false;
+    if (!window_alive(widget)) {
+        return false;
+    }
+    var rc: Int = 0;
+    unsafe {
+        rc = IsWindowVisible(widget);
+    };
+    return rc != 0;
 }
 
-/// Windows 后端不调用 gtk_widget_set_sensitive（占位，签名与 posix.tess 一致）。
+/// 设置控件启用状态（EnableWindow）。
 pub fn widget_set_sensitive(widget: Int, sensitive: Bool) -> Unit {
+    if (!window_alive(widget)) {
+        return;
+    }
+    enable_window(widget, sensitive);
     return;
 }
 
-/// Windows 后端不调用 gtk_widget_get_sensitive（占位，签名与 posix.tess 一致）。
+/// 控件是否启用。
 pub fn widget_get_sensitive(widget: Int) -> Bool {
-    return false;
+    if (!window_alive(widget)) {
+        return false;
+    }
+    var rc: Int = 0;
+    unsafe {
+        rc = IsWindowEnabled(widget);
+    };
+    return rc != 0;
 }
 
-/// Windows 后端不调用 gtk_widget_set_size_request（占位，签名与 posix.tess 一致）。
+/// 设置控件尺寸请求（MoveWindow 到请求尺寸，位置保持不变）。
 pub fn widget_set_size_request(widget: Int, width: Int, height: Int) -> Unit {
+    if (!window_alive(widget)) {
+        return;
+    }
+    var w = width;
+    var h = height;
+    if (w <= 0) {
+        w = 120;
+    }
+    if (h <= 0) {
+        h = 26;
+    }
+    unsafe {
+        MoveWindow(widget, 12, 12, w, h, 1);
+    };
     return;
 }
 
-/// Windows 后端不设置 GTK 外边距（占位，签名与 posix.tess 一致）。
+/// 显式设置控件位置与尺寸（MoveWindow）。
+pub fn widget_place(widget: Int, x: Int, y: Int, width: Int, height: Int) -> Unit {
+    if (!window_alive(widget)) {
+        return;
+    }
+    var w = width;
+    var h = height;
+    if (w <= 0) {
+        w = 120;
+    }
+    if (h <= 0) {
+        h = 26;
+    }
+    unsafe {
+        MoveWindow(widget, x, y, w, h, 1);
+    };
+    return;
+}
+
+/// 外边距（Win32 后端由布局坐标统一留白，此处不做调整）。
 pub fn widget_set_margin(widget: Int, margin: Int) -> Unit {
     return;
 }
 
-/// Windows 后端不设置 GTK 水平对齐（占位，签名与 posix.tess 一致）。
+/// 设置控件字号（磅值*5 → 像素高度）与加粗（`CreateFontW` + `WM_SETFONT`）。
+/// `size` <= 0 时不改字号；临时字体对象在 WM_SETFONT 之后未释放（控件持有句柄），
+/// 进程退出时由系统回收。
+pub fn widget_set_font(widget: Int, size: Int, bold: Bool) -> Unit {
+    if (!window_alive(widget)) {
+        return;
+    }
+    if (size <= 0) {
+        return;
+    }
+    let face = "Microsoft YaHei";
+    let face_buffer = wide_cstr(face);
+    if (face_buffer == 0) {
+        return;
+    }
+    let height = 0 - (size * 96 / 72);
+    var weight = 400;
+    if (bold) {
+        weight = 700;
+    }
+    var font: Int = 0;
+    unsafe {
+        font = CreateFontW(height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 0, 0, face_buffer);
+    };
+    free_mem(face_buffer);
+    if (font == 0) {
+        return;
+    }
+    unsafe {
+        SendMessageW(widget, 0x0030, font, 1);
+    };
+    return;
+}
+
+/// 设置控件前景色与背景色（`WM_SETTEXTCOLOR` / `WM_SETBKCOLOR` + 重绘）。
+/// `back` 为 0 时不改背景色（保留控件原生外观）。
+pub fn widget_set_colors(widget: Int, foreground: Int, background: Int) -> Unit {
+    if (!window_alive(widget)) {
+        return;
+    }
+    if (foreground > 0) {
+        unsafe {
+            SendMessageW(widget, 0x0304, 0, foreground);
+        };
+    }
+    if (background > 0) {
+        unsafe {
+            SendMessageW(widget, 0x0305, 0, background);
+        };
+    }
+    unsafe {
+        InvalidateRect(widget, 0, 1);
+    };
+    return;
+}
+
+/// 水平对齐（Win32 后端由布局坐标统一左对齐）。
 pub fn widget_set_halign(widget: Int, align: Int) -> Unit {
     return;
 }
 
-/// Windows 后端不设置 GTK 垂直对齐（占位，签名与 posix.tess 一致）。
+/// 垂直对齐（Win32 后端由布局坐标统一顶对齐）。
 pub fn widget_set_valign(widget: Int, align: Int) -> Unit {
     return;
 }
 
-/// Windows 后端不读取 GTK 已分配宽度（占位，签名与 posix.tess 一致）。
+/// 控件客户区宽度。
 pub fn widget_allocated_width(widget: Int) -> Int {
-    return 0;
+    return client_extent(widget, 0);
 }
 
-/// Windows 后端不读取 GTK 已分配高度（占位，签名与 posix.tess 一致）。
+/// 控件客户区高度。
 pub fn widget_allocated_height(widget: Int) -> Int {
-    return 0;
+    return client_extent(widget, 1);
 }
 
-/// Windows 后端不调用 gtk_container_add（占位，签名与 posix.tess 一致）。
+// ---- 容器 ----
+
+/// 把子控件挂到父容器（Win32 的父子关系在创建时已由 hwndParent 确定，此处为兼容
+/// GTK 签名的空操作）。
 pub fn container_add(container: Int, child: Int) -> Unit {
     return;
 }
 
-/// Windows 后端不调用 gtk_container_remove（占位，签名与 posix.tess 一致）。
+/// 从父容器移除子控件（Win32 后端用 `widget_destroy` 销毁子窗口）。
 pub fn container_remove(container: Int, child: Int) -> Unit {
+    widget_destroy(child);
     return;
 }
 
-/// Windows 后端不创建 GtkBox（占位，签名与 posix.tess 一致）。
-pub fn box_new(orientation: Int, spacing: Int) -> Int {
-    return 0;
+/// 容器（Win32 后端没有盒子控件：容器就是父窗体/父控件本身，直接返回 parent）。
+/// `spacing` 在 Win32 后端由调用方的坐标排布体现，此处不记录。
+pub fn box_new(parent: Int, orientation: Int, spacing: Int) -> Int {
+    if (!window_alive(parent)) {
+        return 0;
+    }
+    return parent;
 }
 
-/// Windows 后端不调用 gtk_box_pack_start（占位，签名与 posix.tess 一致）。
+/// 把子控件排进容器（Win32 后端在创建时已确定父子关系，此处为兼容签名的空操作）。
 pub fn box_pack_start(box: Int, child: Int, expand: Bool, fill: Bool, padding: Int) -> Unit {
     return;
 }
 
-/// Windows 后端不调用 gtk_box_pack_end（占位，签名与 posix.tess 一致）。
+/// 把子控件追加到容器末尾（同 `box_pack_start`）。
 pub fn box_pack_end(box: Int, child: Int, expand: Bool, fill: Bool, padding: Int) -> Unit {
     return;
 }
 
-/// Windows 后端不调用 gtk_box_set_spacing（占位，签名与 posix.tess 一致）。
+/// 设置容器间距（Win32 后端由坐标排布体现，此处为兼容签名的空操作）。
 pub fn box_set_spacing(box: Int, spacing: Int) -> Unit {
     return;
 }
 
-/// Windows 后端不创建 GtkLabel（占位，签名与 posix.tess 一致）。
-pub fn label_new(text: Int) -> Int {
-    return 0;
+// ---- 控件 ----
+
+/// 标签（STATIC 子窗口）。
+pub fn label_new(parent: Int, text: Int) -> Int {
+    return create_child(parent, "STATIC", "", child_style(), 12, 12, 200, 22);
 }
 
-/// Windows 后端不调用 gtk_label_set_text（占位，签名与 posix.tess 一致）。
+/// 设置标签文本。
 pub fn label_set_text(label: Int, text: Int) -> Unit {
+    assign_text(label, text);
     return;
 }
 
-/// Windows 后端不读取 GtkLabel 文本（占位，签名与 posix.tess 一致）。
+/// 读取标签文本（新分配的宽字符串缓冲，调用方读取后 free_mem）。
 pub fn label_get_text_ptr(label: Int) -> Int {
-    return 0;
+    return clone_control_text(label);
 }
 
-/// Windows 后端不创建 GtkButton（占位，签名与 posix.tess 一致）。
-pub fn button_new(label: Int) -> Int {
-    return 0;
+/// 按钮（BUTTON 子窗口，BS_PUSHBUTTON | WS_TABSTOP）。
+pub fn button_new(parent: Int, label: Int) -> Int {
+    let style = child_style() + 0x00010000;
+    let handle = create_child(parent, "BUTTON", "", style, 12, 12, 120, 30);
+    if (handle != 0 && label != 0) {
+        unsafe {
+            SetWindowTextW(handle, label);
+        };
+    }
+    return handle;
 }
 
-/// Windows 后端不调用 gtk_button_set_label（占位，签名与 posix.tess 一致）。
+/// 设置按钮文本。
 pub fn button_set_label(button: Int, label: Int) -> Unit {
+    assign_text(button, label);
     return;
 }
 
-/// Windows 后端不读取 GtkButton 文本（占位，签名与 posix.tess 一致）。
+/// 读取按钮文本。
 pub fn button_get_label_ptr(button: Int) -> Int {
-    return 0;
+    return clone_control_text(button);
 }
 
-/// Windows 后端不调用 gtk_button_clicked（占位，签名与 posix.tess 一致）。
+/// 触发按钮点击（BM_CLICK）。
 pub fn button_click(button: Int) -> Unit {
+    if (!window_alive(button)) {
+        return;
+    }
+    unsafe {
+        SendMessageW(button, 0x00F5, 0, 0);
+    };
     return;
 }
 
-/// Windows 后端不创建 GtkEntry（占位，签名与 posix.tess 一致）。
-pub fn entry_new() -> Int {
-    return 0;
+/// 输入框（EDIT 子窗口，ES_AUTOHSCROLL | WS_TABSTOP）。
+pub fn entry_new(parent: Int) -> Int {
+    let style = child_style() + 0x00000080 + 0x00010000;
+    return create_child(parent, "EDIT", "", style, 12, 12, 240, 26);
 }
 
-/// Windows 后端不调用 gtk_entry_set_text（占位，签名与 posix.tess 一致）。
+/// 设置输入框文本。
 pub fn entry_set_text(entry: Int, text: Int) -> Unit {
+    assign_text(entry, text);
     return;
 }
 
-/// Windows 后端不读取 GtkEntry 文本（占位，签名与 posix.tess 一致）。
+/// 读取输入框文本。
 pub fn entry_get_text_ptr(entry: Int) -> Int {
-    return 0;
+    return clone_control_text(entry);
 }
 
-/// Windows 后端不设置 GtkEntry 占位文本（占位，签名与 posix.tess 一致）。
+/// 输入框占位文本（EDIT 无原生占位，Win32 后端忽略）。
 pub fn entry_set_placeholder(entry: Int, text: Int) -> Unit {
     return;
 }
 
-/// Windows 后端不创建 GtkCheckButton（占位，签名与 posix.tess 一致）。
-pub fn check_new(label: Int) -> Int {
-    return 0;
+/// 复选框（BUTTON 子窗口，BS_AUTOCHECKBOX | WS_TABSTOP）。
+pub fn check_new(parent: Int, label: Int) -> Int {
+    let style = child_style() + 0x00000003 + 0x00010000;
+    let handle = create_child(parent, "BUTTON", "", style, 12, 12, 160, 24);
+    if (handle != 0 && label != 0) {
+        unsafe {
+            SetWindowTextW(handle, label);
+        };
+    }
+    return handle;
 }
 
-/// Windows 后端不读取 GtkCheckButton 状态（占位，签名与 posix.tess 一致）。
+/// 复选框选中状态（BM_GETCHECK）。
 pub fn check_get_active(button: Int) -> Bool {
-    return false;
+    if (!window_alive(button)) {
+        return false;
+    }
+    return button_checked(button);
 }
 
-/// Windows 后端不设置 GtkCheckButton 状态（占位，签名与 posix.tess 一致）。
+/// 设置复选框选中状态（BM_SETCHECK）。
 pub fn check_set_active(button: Int, active: Bool) -> Unit {
+    if (!window_alive(button)) {
+        return;
+    }
+    set_button_checked(button, active);
     return;
 }
 
-/// Windows 后端不创建 GtkTextView（占位，签名与 posix.tess 一致）。
-pub fn text_view_new() -> Int {
-    return 0;
+/// 多行文本（EDIT 子窗口，ES_MULTILINE | ES_AUTOVSCROLL）。
+pub fn text_view_new(parent: Int) -> Int {
+    let style = child_style() + 0x00000004 + 0x00000040;
+    return create_child(parent, "EDIT", "", style, 12, 12, 280, 140);
 }
 
-/// Windows 后端不调用 gtk_text_buffer_set_text（占位，签名与 posix.tess 一致）。
+/// 设置多行文本内容。
 pub fn text_view_set_text(view: Int, text: Int, length: Int) -> Unit {
+    assign_text(view, text);
     return;
 }
 
-/// Windows 后端不读取 GtkTextView 文本（占位，签名与 posix.tess 一致）。
+/// 读取多行文本内容。
 pub fn text_view_get_text(view: Int) -> Int {
-    return 0;
+    return clone_control_text(view);
 }
 
-/// Windows 后端不创建 GTK 消息对话框（占位，签名与 posix.tess 一致）。
+// ---- 对话框 ----
+
+/// 弹出模态消息框（MessageBoxW），返回响应码。
 pub fn message_dialog(parent: Int, flags: Int, kind: Int, buttons: Int, text: Int) -> Int {
-    return 0;
+    let caption_buffer = wide_cstr("Tess.Tui");
+    if (caption_buffer == 0) {
+        return 0;
+    }
+    var code: Int = 0;
+    unsafe {
+        code = MessageBoxW(parent, text, caption_buffer, 0x00000040);
+    };
+    free_mem(caption_buffer);
+    return code;
 }
 
-/// Windows 后端不释放 GTK 对话框（占位，签名与 posix.tess 一致）。
+/// 释放对话框（Win32 消息框为模态调用，无需释放）。
 pub fn free_dialog(dialog: Int) -> Unit {
     return;
 }

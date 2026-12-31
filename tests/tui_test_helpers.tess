@@ -5,6 +5,7 @@
 // 集中到本模块的小函数里，测试用例只做调用与 assert。
 
 import "../src/tui/domain.tess" as d;
+import "../src/tui/theme.tess" as th;
 
 /// 双引号。
 pub fn q(text: String) -> String {
@@ -628,4 +629,180 @@ pub fn zero_load64() -> Int {
 /// 错误消息类别判定。
 pub fn kind_matches(message: String, kind: String) -> Bool {
     return d::is_error_kind(&message, &kind);
+}
+
+// ---- 美化样式（主题）辅助 ----
+
+/// 节点主题属性（`panel theme=`）；未设置返回空串。
+pub fn node_theme_of(text: String, name: String) -> String {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.theme;
+                }
+                case none => {
+                    return "";
+                }
+            }
+        }
+        case err(fault) => {
+            return "";
+        }
+    }
+}
+
+/// 节点样式属性（`style=`）；未设置返回空串。
+pub fn node_style_of(text: String, name: String) -> String {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.style;
+                }
+                case none => {
+                    return "";
+                }
+            }
+        }
+        case err(fault) => {
+            return "";
+        }
+    }
+}
+
+/// 节点字号属性（`font=`）；未设置返回 0，解析失败返回 -1。
+pub fn node_font_of(text: String, name: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.font;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 节点颜色属性（`color=`）解析出的 COLORREF；未设置返回 0，失败返回 -1。
+pub fn node_color_of(text: String, name: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.color;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 颜色字面量解析（非法返回 -1）。
+pub fn parsed_color(text: String) -> Int {
+    return d::parse_color(&text);
+}
+
+/// 主题名是否受支持。
+pub fn theme_is_known(name: String) -> Bool {
+    return d::theme_known(&name);
+}
+
+/// 样式名是否受支持。
+pub fn style_is_known(name: String) -> Bool {
+    return d::style_known(&name);
+}
+
+/// 主题默认窗体宽度。
+pub fn theme_window_w(name: String) -> Int {
+    let theme = th::theme_by_name(&name);
+    return theme.window_width;
+}
+
+/// 主题默认窗体高度。
+pub fn theme_window_h(name: String) -> Int {
+    let theme = th::theme_by_name(&name);
+    return theme.window_height;
+}
+
+/// 主题令牌 → COLORREF。
+pub fn theme_color_of(name: String, token: String) -> Int {
+    let theme = th::theme_by_name(&name);
+    return th::theme_color(&theme, &token);
+}
+
+/// 节点默认样式摘要文本。
+pub fn node_style_summary(kind: String, theme_name: String) -> String {
+    return th::node_style_name(&kind, &theme_name);
+}
+
+/// 节点默认样式对象的字体号。
+pub fn node_style_font(kind: String, theme_name: String, style: String) -> Int {
+    let theme = th::theme_by_name(&theme_name);
+    let code = th::style_code(&style);
+    let value = th::node_style(d::node_code(&kind), &theme, code);
+    return value.font;
+}
+
+/// 节点默认样式对象的控件高度。
+pub fn node_style_height(kind: String, theme_name: String, style: String) -> Int {
+    let theme = th::theme_by_name(&theme_name);
+    let code = th::style_code(&style);
+    let value = th::node_style(d::node_code(&kind), &theme, code);
+    return value.height;
+}
+
+/// 节点默认样式对象的控件宽度。
+pub fn node_style_width(kind: String, theme_name: String, style: String) -> Int {
+    let theme = th::theme_by_name(&theme_name);
+    let code = th::style_code(&style);
+    let value = th::node_style(d::node_code(&kind), &theme, code);
+    return value.width;
+}
+
+/// 节点默认样式对象是否使用强调填充。
+pub fn node_style_filled(kind: String, theme_name: String, style: String) -> Bool {
+    let theme = th::theme_by_name(&theme_name);
+    let code = th::style_code(&style);
+    let value = th::node_style(d::node_code(&kind), &theme, code);
+    return value.filled;
+}
+
+/// 内置主题名清单。
+pub fn theme_names_text() -> String {
+    return th::theme_names();
+}
+
+/// COLORREF 回显文本。
+pub fn color_hex_text(color: Int) -> String {
+    return th::color_hex(color);
+}
+
+/// 带主题与样式属性的场景文本（验证新属性解析与挂载）。
+pub fn themed_scene_text() -> String {
+    return "panel main " + q("示例") + " theme=dark {" + nl() + "  col body pad=16 gap=12 {" + nl() + "    label title " + q("标题") + " style=title font=20 color=#1E90FF" + nl() + "    button submit " + q("确定") + " style=primary" + nl() + "  }" + nl() + "}";
+}
+
+/// 不写尺寸的默认场景（验证默认窗体尺寸来自主题）。
+pub fn sizeless_scene_text() -> String {
+    return "panel main " + q("示例") + " {" + nl() + "  label title " + q("hi") + nl() + "}";
 }

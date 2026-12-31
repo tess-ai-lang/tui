@@ -122,14 +122,8 @@ fn m_supports_layout() -> Unit {
 }
 
 fn m_supports_loop() -> Unit {
-    let v = bool_of(tess_tui::supports_loop(), "supports_loop");
-    let backend = text_of(tess_tui::backend_name(), "backend_name");
-    let is_gtk = backend == "gtk";
-    if (is_gtk) {
-        assert(v, "gtk supports loop");
-    } else {
-        assert(!v, "win32 loop capability bit off");
-    }
+    // 两个后端都提供事件循环：gtk 用 gtk_main_iteration_do，win32 用 PeekMessage 泵。
+    assert(bool_of(tess_tui::supports_loop(), "supports_loop"), "supports loop");
     return;
 }
 
@@ -346,19 +340,11 @@ fn e_scene_not_panel() -> Unit {
 }
 
 fn s_scene_verify_win() -> Unit {
+    // 两个后端都会真实创建窗口与控件树（win32 用系统默认窗口过程 + 标准控件子窗口），
+    // 因此 scene_verify 在两者上都返回创建的控件个数。
     let text = scene_text();
-    let verified = tess_tui::scene_verify(&text);
-    let backend = text_of(tess_tui::backend_name(), "backend_name");
-    let is_win = backend == "win32";
-    if (is_win) {
-        assert(verified.is_err(), "win32 scene_verify cannot mount");
-        let fault = verified.unwrap_err();
-        let message = fault.message;
-        assert(bool_of(tess_tui::is_not_supported(&message), "win32 mount kind"), "win32 mount not supported");
-    } else {
-        let count = int_of(verified, "scene_verify");
-        assert(count > 0, "gtk scene_verify count");
-    }
+    let count = int_of(tess_tui::scene_verify(&text), "scene_verify");
+    assert(count > 0, "scene_verify count");
     return;
 }
 
@@ -389,6 +375,68 @@ fn l_notify_empty() -> Unit {
     let message = fault.message;
     let kind = "invalid argument";
     assert(bool_of(tess_tui::is_error_kind(&message, &kind), "notify kind"), "notify empty title kind");
+    return;
+}
+
+// ---- 标准美化样式（主题令牌）：每项一个函数 ----
+
+fn t_theme_names() -> Unit {
+    let names = text_of(tess_tui::theme_names(), "theme_names");
+    assert(names == "light,dark", "theme names");
+    return;
+}
+
+fn t_theme_color_text() -> Unit {
+    let token = "text";
+    let theme = "light";
+    let value = int_of(tess_tui::theme_color(&theme, &token), "theme_color text");
+    assert(value != 0, "light text token resolves");
+    return;
+}
+
+fn t_theme_color_accent() -> Unit {
+    let token = "accent";
+    let theme = "light";
+    let value = int_of(tess_tui::theme_color(&theme, &token), "theme_color accent");
+    assert(value != 0, "light accent token resolves");
+    return;
+}
+
+fn t_theme_color_unknown_token() -> Unit {
+    let token = "nope";
+    let theme = "light";
+    let value = int_of(tess_tui::theme_color(&theme, &token), "theme_color unknown token");
+    assert(value == 0, "unknown token is 0");
+    return;
+}
+
+fn t_theme_window_width() -> Unit {
+    let theme = "light";
+    let value = int_of(tess_tui::theme_window_width(&theme), "theme_window_width");
+    assert(value == 900, "theme window width");
+    return;
+}
+
+fn t_theme_window_height() -> Unit {
+    let theme = "dark";
+    let value = int_of(tess_tui::theme_window_height(&theme), "theme_window_height");
+    assert(value == 600, "theme window height");
+    return;
+}
+
+fn t_node_style_name_label() -> Unit {
+    let kind = "label";
+    let theme = "light";
+    let summary = text_of(tess_tui::node_style_name(&kind, &theme), "node_style_name");
+    assert(summary.starts_with("kind=label"), "label default style summary");
+    return;
+}
+
+fn t_node_style_name_unknown() -> Unit {
+    let kind = "slider";
+    let theme = "light";
+    let summary = text_of(tess_tui::node_style_name(&kind, &theme), "node_style_name unknown");
+    assert(summary == "", "unknown node has no style summary");
     return;
 }
 
@@ -437,6 +485,14 @@ fn main() -> Result<Unit, Error> {
     l_poke_zero();
     l_quit_loop();
     l_notify_empty();
+    t_theme_names();
+    t_theme_color_text();
+    t_theme_color_accent();
+    t_theme_color_unknown_token();
+    t_theme_window_width();
+    t_theme_window_height();
+    t_node_style_name_label();
+    t_node_style_name_unknown();
     print("tui plugin smoke: ok");
     return ok(());
 }

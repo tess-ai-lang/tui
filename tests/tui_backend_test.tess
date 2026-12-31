@@ -1,11 +1,12 @@
 // Tess.Tui — 封装层 + 平台后端实测（tessc test，直接导入 src/tui 源码）
 //
-// 覆盖：后端识别与能力位、系统度量、错误类别、场景挂载（win32 后端在无窗口过程时返回
-// not supported）、场景结构与校验、事件循环单步推进、通知参数校验与句柄表操作。
+// 覆盖：后端识别与能力位、系统度量、错误类别、场景挂载（win32 与 gtk 均真实创建窗体与
+// 控件）、场景结构与校验、事件循环单步推进、通知参数校验与句柄表操作。
 
 import "../src/tui/domain.tess" as d;
 import "../src/tui/app.tess" as app;
 import "../src/tui/view.tess" as view;
+import "tui_test_helpers.tess" as h;
 
 fn q(text: String) -> String {
     return "\"" + text + "\"";
@@ -18,6 +19,14 @@ fn nl() -> String {
 fn scene_text() -> String {
     let out = "panel main " + q("示例") + " 480x320 {" + nl() + "  label title " + q("hi") + nl() + "}";
     return out;
+}
+
+fn sizeless_scene_text() -> String {
+    return h::sizeless_scene_text();
+}
+
+fn themed_scene_text() -> String {
+    return h::themed_scene_text();
 }
 
 // ---- 后端与能力 ----
@@ -97,20 +106,53 @@ test "mount honors backend capability" {
     match (parsed) {
         case ok(scene) => {
             let mounted = view::mount(&scene);
-            let name = app::backend_name();
-            let is_win = name == "win32";
-            if (is_win) {
-                assert(mounted.is_err(), "win32 mount must not create a window");
-                let fault = mounted.unwrap_err();
-                let message = fault.message;
-                assert(d::is_not_supported(&message), "win32 mount is not supported");
-            } else {
-                assert(mounted.is_ok(), "gtk mount succeeds");
-                var copy = mounted.unwrap();
-                assert(view::scene_size(&copy) > 0, "gtk mount creates controls");
-                assert(view::root_handle(&copy) != 0, "gtk mount has root");
-                view::destroy(&var copy);
-            }
+            // win32 与 gtk 两个后端都会真实创建窗体与控件树（win32 用系统默认窗口过程）。
+            assert(mounted.is_ok(), "mount succeeds on both backends");
+            var copy = mounted.unwrap();
+            assert(view::scene_size(&copy) > 0, "mount creates controls");
+            assert(view::root_handle(&copy) != 0, "mount has root");
+            view::destroy(&var copy);
+        }
+        case err(e) => {
+            panic(format("unexpected parse error: {}", e.message));
+        }
+    }
+}
+
+test "mount applies theme default window size" {
+    let text = sizeless_scene_text();
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let mounted = view::mount(&scene);
+            assert(mounted.is_ok(), "sizeless scene mounts");
+            var copy = mounted.unwrap();
+            // 场景文本里没有尺寸 → 窗体用主题默认 900x600。
+            assert(view::scene_width(&copy) == 0, "source text has no size");
+            assert(view::scene_theme(&copy) == "light", "default theme is light");
+            assert(view::scene_window_width(&copy) == 900, "default window width from theme");
+            assert(view::scene_window_height(&copy) == 600, "default window height from theme");
+            view::destroy(&var copy);
+        }
+        case err(e) => {
+            panic(format("unexpected parse error: {}", e.message));
+        }
+    }
+}
+
+test "mount applies dark theme and styles" {
+    let text = themed_scene_text();
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let mounted = view::mount(&scene);
+            assert(mounted.is_ok(), "themed scene mounts");
+            var copy = mounted.unwrap();
+            assert(view::scene_theme(&copy) == "dark", "theme from panel attribute");
+            assert(view::scene_size(&copy) > 0, "controls created");
+            assert(view::scene_window_width(&copy) == 900, "dark theme window width");
+            assert(view::scene_window_height(&copy) == 600, "dark theme window height");
+            view::destroy(&var copy);
         }
         case err(e) => {
             panic(format("unexpected parse error: {}", e.message));

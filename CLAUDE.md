@@ -18,17 +18,20 @@ Tess.Tui 是 Tess 语言的跨平台 GUI 框架仓库，按《Tess 项目规范�
 
 - 工具链：本机 `tessc 0.6.25.0 (M0-M17 toolchain)`。
 - 源码（`src/tui/`）：
-  - `tess.tui.tess` — 根模块与扁平导出层（35 个 `pub fn`，与 `[lib.exports]` 一一对应）。
-  - `domain.tess` — 纯逻辑层（错误消息与判定、统一 UI 语法解析、UTF-8↔UTF-16、原生内存辅助、布局常量）。
+  - `tess.tui.tess` — 根模块与扁平导出层（41 个 `pub fn`，与 `[lib.exports]` 一一对应）。
+  - `domain.tess` — 纯逻辑层（错误消息与判定、统一 UI 语法解析、UTF-8↔UTF-16、原生内存辅助、布局常量、受控主题/样式名与 `parse_color`）。
+  - `theme.tess` — 纯逻辑层：标准美化样式的**主题设计令牌**（light/dark）、令牌→COLORREF、每类节点的默认样式表（`node_style`）与受控样式名。
   - `app.tess` — 封装层：后端识别、能力位、事件循环推进、系统通知。
-  - `view.tess` — 封装层：场景句柄表（`Scene` / `Entry`）、控件创建、状态操作、挂载。
-  - `win.tess` — Windows 后端（`win32`，不创建顶层窗口：无窗口过程）。
+  - `view.tess` — 封装层：场景句柄表（`Scene` / `Entry`）、控件创建、状态操作、挂载；按主题下发字号/配色/默认尺寸，`layout_pass` 的间距与控件尺寸取自主题令牌。
+  - `win.tess` — Windows 后端（`win32`：系统默认窗口过程 `DefWindowProcW` + `CreateWindowExW`
+    真实创建顶层窗体与 `STATIC`/`BUTTON`/`EDIT` 标准控件子窗口）。
   - `posix.tess` — GTK 3 后端（`gtk`，`posix` 构建时覆盖 `win.tess` 并替换库名与平台字面量）。
-- 测试：`tests/tui_logic_test.tess`（16 例）、`tests/tui_backend_test.tess`（7 例）、
+- 测试：`tests/tui_logic_test.tess`（25 例）、`tests/tui_backend_test.tess`（9 例）、
   `tests/tui_plugin_smoke.tess`（导出层冒烟）、`tests/tui_test_helpers.tess`（辅助）。
-- 示例：`examples/`（`tess_tui_examples`，子命令 `info` / `demo` / `scene` / `form`）。
-- 验证程度：`tessc fmt` / `check` / `test`（23 例全过）/ `build.ps1`（win 与 posix）/
-  插件冒烟 / 示例 `demo` 均已通过。
+- 示例：`examples/`（`tess_tui_examples`，**纯 GUI 程序**：双击显示窗体，无子命令、无控制台；
+  Windows 构建产物 PE 子系统改写为 `2`（`IMAGE_SUBSYSTEM_WINDOWS_GUI`））。
+- 验证程度：`tessc fmt --check` / `check` / `test`（23 例全过）/ `build.ps1`（win 与 posix）/
+  插件冒烟 / 示例（双击启动 → 显示窗体 → `WM_CLOSE` 关闭 → 退出码 0）均已通过。
 
 ## Important constraints
 
@@ -43,8 +46,14 @@ Tess.Tui 是 Tess 语言的跨平台 GUI 框架仓库，按《Tess 项目规范�
 4. **模块与依赖**：一文件一模块，跨文件必须 `import "x.tess" as x;`（相对路径、`/` 分隔）；
    分层单向无环：纯逻辑层 ← 封装层 ← 根导出层；平台后端只依赖纯逻辑层。
 5. **MIR 0.6.25 已知限制（踩坑记录）**：
+   - **没有全局可变变量**：跨调用状态只能放原生内存并经指针传递；Win32 后端的窗口/控件
+     状态全由 Win32 对象自身承载（父子关系在 `CreateWindowExW` 的 `hwndParent` 上确定），
+     布局状态由封装层 `view::layout_pass` 用局部数组按层级游标计算后显式下发。
+   - **数组下标不能赋值**（`xs[i] = v` 报 E4008）：要更新数组元素须重建数组并返回。
    - **不要对字面量取引用**：`fn f(x: &String)` 调用时必须先 `let s = "..."; f(&s);`。
    - **不要在单函数内多次跨插件调用 + 局部复用**：会触发 E4008；把每项断言拆成独立小函数。
+   - **`GetProcAddress` 的符号名必须是单字节（ANSI）**：传宽字符串会返回 0（无错误码），
+     `DefWindowProcW` 的函数地址因此取不到。
    - **`match (r) { case err(e) => ... }` 里直接取 `e.message` 做参数**可能报
      `unknown struct Error`；先 `let message = fault.message;` 再传。
    - **跨模块 `pub const` 直接比较**可能得到错误结果 → 用本仓库 `tests/tui_test_helpers.tess`
@@ -75,7 +84,7 @@ powershell -File build.ps1                       # 产出 dist/tess.tui.<version
 powershell -File build.ps1 -Platform posix       # 校验 POSIX 后端
 tessc run tests/tui_plugin_smoke.tess            # 插件导出层冒烟
 powershell -File build.ps1 -OutputDir examples/libs && powershell -File examples/build.ps1
-examples/dist/tess_tui_examples.exe demo         # 端到端
+examples/dist/tess_tui_examples.exe              # 端到端：双击等价，显示窗体（无控制台）
 tessc fmt --check src/tui tests examples/src
 git status --short --untracked-files=all
 ```
@@ -104,4 +113,10 @@ git status --short --untracked-files=all
   错误类别：`invalid argument`、`parse error`、`platform error`、`not supported`、
   `out of memory`、`closed`、`not found`。
 - 统一 UI 语法：`节点 位置参数 key=value`（一行一条），`{}` 显式块，`#` 注释，缩进无语义。
+- **标准美化样式**：主题令牌只在 `theme.tess` 定义（light/dark + 间距/字号/控件尺寸）；
+  场景属性新增 `theme=`（仅 panel，light|dark）、`style=`（default|title|muted|primary|danger）、
+  `font=`（>=0）、`color=`（只接 `#RRGGBB`/`#RGB`）；**受控取值，未知一律 `parse error`**。
+  `panel` 不写尺寸时用主题默认 `900x600` 并居中（`DEFAULT_WIDTH/DEFAULT_HEIGHT`），
+  节点缺省尺寸/间距/字号/配色均来自 `theme::node_style`，不再硬编码。
 - 新增规范/约束时同步更新 `doc/Tess项目规范.md`、`README.md`、`CLAUDE.md` 三处。
+  （`doc/` 为历史只读文档，本次仅在 `README.md`、`CLAUDE.md` 同步。）

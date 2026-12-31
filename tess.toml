@@ -38,12 +38,18 @@ node_keyword = { symbol = "tess_tui_node_keyword" }
 scene_check = { symbol = "tess_tui_scene_check" }
 scene_count = { symbol = "tess_tui_scene_count" }
 scene_find_text = { symbol = "tess_tui_scene_find_text" }
+theme_names = { symbol = "tess_tui_theme_names" }
+theme_color = { symbol = "tess_tui_theme_color" }
+theme_window_width = { symbol = "tess_tui_theme_window_width" }
+theme_window_height = { symbol = "tess_tui_theme_window_height" }
+node_style_name = { symbol = "tess_tui_node_style_name" }
 app_init = { symbol = "tess_tui_app_init" }
 poke = { symbol = "tess_tui_poke" }
 quit_loop = { symbol = "tess_tui_quit_loop" }
 notify = { symbol = "tess_tui_notify" }
 scene_structure_ok = { symbol = "tess_tui_scene_structure_ok" }
 scene_verify = { symbol = "tess_tui_scene_verify" }
+scene_run = { symbol = "tess_tui_scene_run" }
 
 [build]
 plugin-mode = "static"

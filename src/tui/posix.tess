@@ -39,6 +39,19 @@ extern "libgtk-3-0.dll" fn gtk_window_set_default_size(window: Int, width: Int, 
 extern "libgtk-3-0.dll" fn gtk_window_move(window: Int, x: Int, y: Int) -> Unit;
 extern "libgtk-3-0.dll" fn gtk_window_present(window: Int) -> Unit;
 extern "libgtk-3-0.dll" fn gtk_window_get_size(window: Int, width_ptr: Int, height_ptr: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_window_set_position(window: Int, position: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_override_font(widget: Int, font_description: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_override_color(widget: Int, state: Int, color: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_override_background_color(widget: Int, state: Int, color: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_widget_get_style_context(widget: Int) -> Int;
+extern "libgtk-3-0.dll" fn gtk_style_context_add_class(context: Int, class_name: Int) -> Unit;
+
+extern "libpango-1.0-0.dll" fn pango_font_description_from_string(text: Int) -> Int;
+extern "libpango-1.0-0.dll" fn pango_font_description_set_weight(description: Int, weight: Int) -> Unit;
+extern "libpango-1.0-0.dll" fn pango_font_description_free(description: Int) -> Unit;
+
+extern "libgdk-3-0.dll" fn gdk_rgba_parse(rgba: Int, spec: Int) -> Int;
+extern "libgdk-3-0.dll" fn gdk_rgba_free(rgba: Int) -> Unit;
 
 extern "libgtk-3-0.dll" fn gtk_widget_show(widget: Int) -> Unit;
 extern "libgtk-3-0.dll" fn gtk_widget_show_all(widget: Int) -> Unit;
@@ -269,6 +282,126 @@ pub fn window_present(window: Int) -> Unit {
     return;
 }
 
+/// 把 COLORREF（0x00BBGGRR）转成 GdkRGBA 可解析的 `#RRGGBB` 文本。
+fn hex_color_text(color: Int) -> String {
+    let red = color & 0xFF;
+    let green = (color >> 8) & 0xFF;
+    let blue = (color >> 16) & 0xFF;
+    return "#" + hex_pair_text(red) + hex_pair_text(green) + hex_pair_text(blue);
+}
+
+/// 单通道 → 两位大写十六进制。
+fn hex_pair_text(value: Int) -> String {
+    let digits = "0123456789ABCDEF";
+    let high = (value >> 4) & 0xF;
+    let low = value & 0xF;
+    let hex_digits = digits.to_string();
+    let hi = d::byte_slice(&hex_digits, high, high + 1);
+    let lo = d::byte_slice(&hex_digits, low, low + 1);
+    return hi + lo;
+}
+
+/// 按主题设置窗体背景色与默认字号（GTK 后端把主题色作为窗口背景；字号由
+/// `widget_set_font` 逐个控件下发，此处仅记录以供无主题回退）。
+pub fn window_set_theme(window: Int, background: Int, font_size: Int) -> Unit {
+    if (window == 0 || background <= 0) {
+        return;
+    }
+    let rgba = alloc_zero(16);
+    if (rgba == 0) {
+        return;
+    }
+    let spec = text_buffer(hex_color_text(background));
+    if (spec != 0) {
+        unsafe {
+            if (gdk_rgba_parse(rgba, spec) != 0) {
+                gtk_widget_override_background_color(window, 0, rgba);
+            }
+            gdk_rgba_free(rgba);
+        };
+        free_mem(spec);
+    }
+    return;
+}
+
+/// 把窗体居中到屏幕（`GTK_WIN_POS_CENTER = 1`）。
+pub fn window_center(window: Int) -> Unit {
+    if (window == 0) {
+        return;
+    }
+    unsafe {
+        gtk_window_set_position(window, 1);
+    };
+    return;
+}
+
+/// 设置控件字号与加粗（Pango 字体描述符 + `gtk_widget_override_font`）。
+pub fn widget_set_font(widget: Int, size: Int, bold: Bool) -> Unit {
+    if (widget == 0 || size <= 0) {
+        return;
+    }
+    let spec = text_buffer(format("Sans {}", size));
+    if (spec == 0) {
+        return;
+    }
+    var description: Int = 0;
+    unsafe {
+        description = pango_font_description_from_string(spec);
+    };
+    free_mem(spec);
+    if (description == 0) {
+        return;
+    }
+    if (bold) {
+        unsafe {
+            pango_font_description_set_weight(description, 700);
+        };
+    }
+    unsafe {
+        gtk_widget_override_font(widget, description);
+        pango_font_description_free(description);
+    };
+    return;
+}
+
+/// 设置控件前景色与背景色（`gtk_widget_override_color` /
+/// `gtk_widget_override_background_color` + `GTK_STATE_FLAG_NORMAL`）。
+pub fn widget_set_colors(widget: Int, foreground: Int, background: Int) -> Unit {
+    if (widget == 0) {
+        return;
+    }
+    let rgba = alloc_zero(16);
+    if (rgba == 0) {
+        return;
+    }
+    if (foreground > 0) {
+        let spec = text_buffer(hex_color_text(foreground));
+        if (spec != 0) {
+            unsafe {
+                if (gdk_rgba_parse(rgba, spec) != 0) {
+                    gtk_widget_override_color(widget, 0, rgba);
+                }
+            };
+            free_mem(spec);
+        }
+    }
+    if (background > 0) {
+        let back = text_buffer(hex_color_text(background));
+        if (back != 0) {
+            unsafe {
+                if (gdk_rgba_parse(rgba, back) != 0) {
+                    gtk_widget_override_background_color(widget, 0, rgba);
+                }
+            };
+            free_mem(back);
+        }
+    }
+    unsafe {
+        gdk_rgba_free(rgba);
+    };
+    return;
+}
+
 fn window_dimension(window: Int, which: Int) -> Int {
     let out_w = alloc_zero(4);
     if (out_w == 0) {
@@ -331,6 +464,15 @@ pub fn widget_destroy(widget: Int) -> Unit {
     return;
 }
 
+pub fn widget_exists(widget: Int) -> Bool {
+    return widget > 0;
+}
+
+pub fn pump_once() -> Unit {
+    iterate(false);
+    return;
+}
+
 pub fn widget_get_visible(widget: Int) -> Bool {
     var rc: Int = 0;
     unsafe {
@@ -362,6 +504,12 @@ pub fn widget_set_size_request(widget: Int, width: Int, height: Int) -> Unit {
     unsafe {
         gtk_widget_set_size_request(widget, width, height);
     };
+    return;
+}
+
+/// 显式设置控件位置与尺寸（GTK 后端由盒子自动排布，此操作为空实现，只为与 win32
+/// 后端保持一致的公开签名）。
+pub fn widget_place(widget: Int, x: Int, y: Int, width: Int, height: Int) -> Unit {
     return;
 }
 
@@ -421,11 +569,17 @@ pub fn container_remove(container: Int, child: Int) -> Unit {
     return;
 }
 
-pub fn box_new(orientation: Int, spacing: Int) -> Int {
+/// 创建容器盒子并挂到父容器上（parent 为 0 时由调用方随后自行 `container_add`）。
+pub fn box_new(parent: Int, orientation: Int, spacing: Int) -> Int {
     var handle: Int = 0;
     unsafe {
         handle = gtk_box_new(orientation, spacing);
     };
+    if (handle != 0 && parent != 0) {
+        unsafe {
+            gtk_container_add(parent, handle);
+        };
+    }
     return handle;
 }
 
@@ -468,11 +622,17 @@ pub fn box_set_spacing(box: Int, spacing: Int) -> Unit {
 
 // ---- 控件 ----
 
-pub fn label_new(text: Int) -> Int {
+/// 创建标签并挂到父容器上。
+pub fn label_new(parent: Int, text: Int) -> Int {
     var handle: Int = 0;
     unsafe {
         handle = gtk_label_new(text);
     };
+    if (handle != 0 && parent != 0) {
+        unsafe {
+            gtk_container_add(parent, handle);
+        };
+    }
     return handle;
 }
 
@@ -491,11 +651,17 @@ pub fn label_get_text_ptr(label: Int) -> Int {
     return pointer;
 }
 
-pub fn button_new(label: Int) -> Int {
+/// 创建按钮并挂到父容器上。
+pub fn button_new(parent: Int, label: Int) -> Int {
     var handle: Int = 0;
     unsafe {
         handle = gtk_button_new_with_label(label);
     };
+    if (handle != 0 && parent != 0) {
+        unsafe {
+            gtk_container_add(parent, handle);
+        };
+    }
     return handle;
 }
 
@@ -521,11 +687,17 @@ pub fn button_click(button: Int) -> Unit {
     return;
 }
 
-pub fn entry_new() -> Int {
+/// 创建输入框并挂到父容器上。
+pub fn entry_new(parent: Int) -> Int {
     var handle: Int = 0;
     unsafe {
         handle = gtk_entry_new();
     };
+    if (handle != 0 && parent != 0) {
+        unsafe {
+            gtk_container_add(parent, handle);
+        };
+    }
     return handle;
 }
 
@@ -551,11 +723,17 @@ pub fn entry_set_placeholder(entry: Int, text: Int) -> Unit {
     return;
 }
 
-pub fn check_new(label: Int) -> Int {
+/// 创建复选框并挂到父容器上。
+pub fn check_new(parent: Int, label: Int) -> Int {
     var handle: Int = 0;
     unsafe {
         handle = gtk_check_button_new_with_label(label);
     };
+    if (handle != 0 && parent != 0) {
+        unsafe {
+            gtk_container_add(parent, handle);
+        };
+    }
     return handle;
 }
 
@@ -578,11 +756,17 @@ pub fn check_set_active(button: Int, active: Bool) -> Unit {
     return;
 }
 
-pub fn text_view_new() -> Int {
+/// 创建多行文本框并挂到父容器上。
+pub fn text_view_new(parent: Int) -> Int {
     var handle: Int = 0;
     unsafe {
         handle = gtk_text_view_new();
     };
+    if (handle != 0 && parent != 0) {
+        unsafe {
+            gtk_container_add(parent, handle);
+        };
+    }
     return handle;
 }
 
