@@ -364,7 +364,8 @@ pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
     var root_info: [d::UiNode] = [];
     match (first) {
         case some(root) => {
-            if (root.kind != d::NODE_PANEL) {
+            let root_depth = root.depth;
+            if (root.kind != d::NODE_PANEL || root_depth != 0) {
                 return err(Error::new(d::invalid_argument_message("scene must start with a `panel`")));
             }
             let theme = th::theme_by_name(&root.theme);
@@ -546,7 +547,11 @@ fn layout_pass(scene_nodes: &d::UiScene, scene: &Scene) -> Unit {
                 if (height <= 0) {
                     height = layout_default_height(&theme);
                 }
-                if (handle != 0) {
+                // 根 `panel` 是顶层窗体本身，不是可摆放的子控件：它的尺寸与位置由
+                // `create_window_for` 的 `window_set_default_size` + `window_center`
+                // 决定。若对根句柄调用 `widget_place`（MoveWindow），窗体就会被缩成
+                // 控件默认尺寸 120x30。
+                if (handle != 0 && handle != scene.root) {
                     backend::widget_place(handle, x, y, width, height);
                 }
                 // 推进该层的光标：col 纵向累加 y，row 横向累加 x。
