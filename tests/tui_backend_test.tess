@@ -6,7 +6,28 @@
 import "../src/tui/domain.tess" as d;
 import "../src/tui/app.tess" as app;
 import "../src/tui/view.tess" as view;
+import "../src/tui/win.tess" as win;
 import "tui_test_helpers.tess" as h;
+
+// 测试直接读 Win32 几何：客户区尺寸与控件矩形（验证真实摆位，而不只看布局常量）。
+extern "user32.dll" fn GetWindowRect(hwnd: Int, rect: Int) -> Int;
+extern "user32.dll" fn ClientToScreen(hwnd: Int, point: Int) -> Int;
+
+/// 控件在窗体客户区坐标系中的横向范围 `[left, right]`（像素）。
+fn control_span_x(root: Int, widget: Int) -> [Int] {
+    let rect = win::alloc_zero(16);
+    let origin = win::alloc_zero(8);
+    unsafe {
+        GetWindowRect(widget, rect);
+        ClientToScreen(root, origin);
+    };
+    let wx = d::sign_extend_i32(d::load_u32_le(rect, 0));
+    let wr = d::sign_extend_i32(d::load_u32_le(rect, 8));
+    let cx = d::sign_extend_i32(d::load_u32_le(origin, 0));
+    win::free_mem(rect);
+    win::free_mem(origin);
+    return [wx - cx, wr - cx];
+}
 
 fn q(text: String) -> String {
     return "\"" + text + "\"";
@@ -204,8 +225,59 @@ test "mounted scene reports uniform margin" {
             let mounted = view::mount(&scene);
             assert(mounted.is_ok(), "fixed white scene mounts");
             var copy = mounted.unwrap();
-            assert(view::scene_margin(&copy) == 16, "mounted margin is uniform and capped by the pad");
+            assert(view::scene_container_pad(&copy) == 16, "container pad is reported");
+            // 480x200 客户区里 432 宽内容、pad=16：附加留白 (480-32-432)/2 = 8。
+            assert(view::scene_margin(&copy) == 8, "uniform margin excludes container pad");
             view::destroy(&var copy);
+        }
+        case err(e) => {
+            panic(format("unexpected parse error: {}", e.message));
+        }
+    }
+}
+
+test "declared panel size is the client area" {
+    // 声明 480x200 是**客户区**尺寸（Win32 由 window_set_default_size 放大外框）。
+    // 曾经直接拿声明值当外框 → 实际客户区 464x161，内容右侧被裁掉、右留白为 0。
+    let text = h::fixed_white_scene_text();
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let mounted = view::mount(&scene);
+            assert(mounted.is_ok(), "fixed white scene mounts");
+            var copy = mounted.unwrap();
+            let root = view::root_handle(&copy);
+            assert(win::window_get_width(root) == 480, "client width equals declared width");
+            assert(win::window_get_height(root) == 200, "client height equals declared height");
+            view::destroy(&var copy);
+        }
+        case err(e) => {
+            panic(format("unexpected parse error: {}", e.message));
+        }
+    }
+}
+
+test "content keeps equal left and right margins" {
+    // 回归：examples 右侧留白为 0（内容紧贴右边缘）。内容 432 宽、pad=16、
+    // 客户区 480 宽 → 左右留白都应为 8 + 16 = 24（且右留白 > 0）。
+    let text = h::fixed_white_scene_text();
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let mounted = view::mount(&scene);
+            assert(mounted.is_ok(), "fixed white scene mounts");
+            var copy = mounted.unwrap();
+            let root = view::root_handle(&copy);
+            let client_w = win::window_get_width(root);
+            let input_name = "name";
+            let input = view::handle_of(&copy, &input_name).unwrap();
+            let span = control_span_x(root, input);
+            let left = span[0];
+            let right = client_w - span[1];
+            view::destroy(&var copy);
+            assert(left == 24, "left margin is pad + uniform margin");
+            assert(right == 24, "right margin equals left margin");
+            assert(right > 0, "right margin is not zero");
         }
         case err(e) => {
             panic(format("unexpected parse error: {}", e.message));

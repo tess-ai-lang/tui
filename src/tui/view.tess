@@ -51,6 +51,9 @@ pub struct Scene {
     pub var paint_labels: [PaintLabel],
     /// 布局算出的四边统一边距（第一趟量包围盒 → 第二趟按它摆放）。
     pub var margin: Int,
+    /// 容器根 `col` 的 `pad`（四边内边距；未写 `pad` 时为 0）。
+    /// 布局实际下发的四边留白 = `margin + container_pad`，四边恒相同。
+    pub var container_pad: Int,
 }
 
 /// 空场景。
@@ -69,7 +72,8 @@ pub fn scene_new() -> Scene {
         window_height: 0,
         root_surface: 0,
         paint_labels: empty_labels,
-        margin: 0
+        margin: 0,
+        container_pad: 0
     };
     return scene;
 }
@@ -165,6 +169,14 @@ pub fn scene_window_height(scene: &Scene) -> Int {
 /// 布局算出的**四边统一边距**（上下左右留白相同；0 表示未挂载或未算）。
 pub fn scene_margin(scene: &Scene) -> Int {
     return scene.margin;
+}
+
+/// 容器根 `col` 的 `pad`（四边内边距；0 表示未写或未挂载）。
+///
+/// 布局下发的四边留白 = `scene_margin` + `scene_container_pad`，故内容左右两侧的
+/// 留白相等（`window_width - (margin + container_pad + content_w)` ≥ 0）。
+pub fn scene_container_pad(scene: &Scene) -> Int {
+    return scene.container_pad;
 }
 
 /// 四边统一边距的纯计算入口（供测试：给定内容宽高与客户区，返回同值边距）。
@@ -409,10 +421,12 @@ fn create_window_for(root: d::UiNode, theme: &th::Theme) -> Result<Int, Error> {
     backend::window_set_theme(handle, surface, theme.font_size);
     let width = pick_size(root.width, theme.window_width);
     let height = pick_size(root.height, theme.window_height);
+    // 窗体是否可调整大小（`panel resizable=false` 时固定尺寸、不可最大化）。
+    // 必须在定尺寸之前设置：去掉 WS_THICKFRAME 会改变边框厚度，先定尺寸再改样式
+    // 会让客户区与声明尺寸不一致。
+    backend::window_set_resizable(handle, root.resizable);
     backend::window_set_default_size(handle, width, height);
     backend::window_center(handle);
-    // 窗体是否可调整大小（`panel resizable=false` 时固定尺寸、不可最大化）。
-    backend::window_set_resizable(handle, root.resizable);
     return ok(handle);
 }
 
@@ -555,16 +569,8 @@ fn paint_labels(scene: &Scene) -> Unit {
     return;
 }
 
-/// 纵向布局常量：容器首行 y、左右外边距、行间距下限、控件默认尺寸。
+/// 布局常量：行间距下限与控件默认尺寸。
 /// 取值来自主题令牌（`theme.tess`），不再是硬编码常量。
-fn layout_top(theme: &th::Theme) -> Int {
-    return theme.window_pad;
-}
-
-fn layout_margin(theme: &th::Theme) -> Int {
-    return theme.window_pad;
-}
-
 fn layout_min_gap(theme: &th::Theme) -> Int {
     return theme.gap;
 }
@@ -622,13 +628,14 @@ fn at_or(items: [Int], index: Int, fallback: Int) -> Int {
 
 /// 四边统一边距：把整块内容放进 `area_w` × `area_h` 的客户区时，上下左右留白相同。
 ///
-/// `bounds` 是内容包围盒 [left, top, right, bottom]，`pad` 是外层容器的内边距。
-/// 取法：先按轴分别算出可用留白 `horizontal = (area_w - content_w) / 2`、
-/// `vertical = (area_h - content_h) / 2`，**取两者的较小值**作为四边统一留白
-/// `m = min(horizontal, vertical)`；
-/// 内容超出客户区（可用留白为负）时收敛为 0（不留负留白）；
-/// `pad` 作为该层容器的内边距上限（
-/// 写了 `pad` 的容器以它为基准，四边留白不超过 `pad`）。
+/// `bounds` 是内容包围盒 [left, top, right, bottom]，`pad` 是容器根 `col` 写的
+/// **四边内边距**（属于四边留白的一部分：左 = 右 = 上 = 下 = `pad`）。
+/// 取法：先把内边距从客户区里扣掉，再按轴分别算出剩余可用留白
+/// `horizontal = (area_w - 2 * pad - content_w) / 2`、
+/// `vertical = (area_h - 2 * pad - content_h) / 2`，**取两者的较小值**作为附加的
+/// 统一留白 `m = min(horizontal, vertical)`；可用留白为负时收敛为 0。
+/// 于是四边实际留白 = `pad + m`，内容被完整包住：左留白与右留白恒相等，
+/// 且右侧留白不会退化为 0。
 fn uniform_margin(bounds: [Int], area_w: Int, area_h: Int, pad: Int) -> Int {
     let left = at_or(bounds, 0, 0);
     let top = at_or(bounds, 1, 0);
@@ -636,13 +643,18 @@ fn uniform_margin(bounds: [Int], area_w: Int, area_h: Int, pad: Int) -> Int {
     let bottom = at_or(bounds, 3, 0);
     let content_w = right - left;
     let content_h = bottom - top;
+    var reserve = pad;
+    if (reserve < 0) {
+        reserve = 0;
+    }
+    let inset = reserve * 2;
     var horizontal = 0;
-    if (area_w > content_w) {
-        horizontal = (area_w - content_w) / 2;
+    if (area_w - inset > content_w) {
+        horizontal = (area_w - inset - content_w) / 2;
     }
     var vertical = 0;
-    if (area_h > content_h) {
-        vertical = (area_h - content_h) / 2;
+    if (area_h - inset > content_h) {
+        vertical = (area_h - inset - content_h) / 2;
     }
     var margin = horizontal;
     if (vertical < margin) {
@@ -651,24 +663,34 @@ fn uniform_margin(bounds: [Int], area_w: Int, area_h: Int, pad: Int) -> Int {
     if (margin < 0) {
         margin = 0;
     }
-    if (pad > 0 && margin > pad) {
-        margin = pad;
-    }
     return margin;
 }
 
-/// 窗体客户区宽度（`panel` 显式尺寸优先，否则用当前主题的默认尺寸）。
-fn layout_area_width(window_width: Int, theme: &th::Theme) -> Int {
-    if (window_width > 0) {
-        return window_width;
+/// 布局用客户区宽度：优先取后端**实测客户区**（`window_get_width`），
+/// 取不到时回退到 `panel` 声明的宽度，再回退主题默认尺寸。
+///
+/// 声明尺寸曾直接当作客户区使用，但真实客户区受边框/标题栏/DPI 影响（Win32 上
+/// 480x200 的外框只有 464x161 客户区），内容按声明宽度摆放就会被右侧裁掉，
+/// 右侧留白退化为 0。因此布局一律以实测客户区为准。
+fn layout_area_width(root: Int, declared_width: Int, theme: &th::Theme) -> Int {
+    let client = backend::window_get_width(root);
+    if (client > 0) {
+        return client;
+    }
+    if (declared_width > 0) {
+        return declared_width;
     }
     return theme.window_width;
 }
 
-/// 窗体客户区高度（口径同 `layout_area_width`）。
-fn layout_area_height(window_height: Int, theme: &th::Theme) -> Int {
-    if (window_height > 0) {
-        return window_height;
+/// 布局用客户区高度（口径同 `layout_area_width`）。
+fn layout_area_height(root: Int, declared_height: Int, theme: &th::Theme) -> Int {
+    let client = backend::window_get_height(root);
+    if (client > 0) {
+        return client;
+    }
+    if (declared_height > 0) {
+        return declared_height;
     }
     return theme.window_height;
 }
@@ -686,6 +708,10 @@ fn layout_area_height(window_height: Int, theme: &th::Theme) -> Int {
 /// 2. 第二趟（`phase = 1`）以该边距为内容起点重排并真正 `widget_place` 下发坐标。
 ///
 /// `phase = 0` 时 `margin` 不生效（该趟只测量），`bounds` 为累加的包围盒。
+/// 两趟的顶层起点口径一致：第一趟从 0 起量，第二趟从统一边距 `margin` 起摆；
+/// 容器根 `col` 的 `pad` 只由容器自己加一次（派生子层时 `x + pad` / `y + pad`），
+/// 因此内容左留白 = 右留白 = `margin + pad`。容器（col / row）本身不占位，
+/// 不参与包围盒累加（否则它的默认尺寸会把包围盒撑到内容之外，统一边距被算成 0）。
 /// 状态以「值传递 + 返回新数组」更新（0.6.25 不支持数组下标赋值与 `&var` 深传回写）。
 fn layout_pass(scene_nodes: &d::UiScene, scene: &var Scene, phase: Int, margin: Int) -> Unit {
     let theme = th::theme_by_name(&scene.theme);
@@ -694,15 +720,17 @@ fn layout_pass(scene_nodes: &d::UiScene, scene: &var Scene, phase: Int, margin: 
     var ys: [Int] = [];
     var xs: [Int] = [];
     var gaps: [Int] = [];
-    if (phase == 0) {
-        ys.push(layout_top(&theme));
-        xs.push(layout_margin(&theme));
-        gaps.push(layout_min_gap(&theme));
-    } else {
-        ys.push(margin);
-        xs.push(margin);
-        gaps.push(layout_min_gap(&theme));
+    let container_pad = scene.container_pad;
+    // 顶层起点：第一趟从 0 起量（容器自己的 `pad` 由容器层在派生子层时加），
+    // 第二趟从统一边距起摆。两趟起点口径一致（都**不再**叠加 `container_pad`，
+    // 否则根 `col` 的 `pad` 会被算两次，内容整体左偏、右留白变小甚至为 0）。
+    var origin = 0;
+    if (phase == 1) {
+        origin = margin;
     }
+    ys.push(origin);
+    xs.push(origin);
+    gaps.push(layout_min_gap(&theme));
     var bounds: [Int] = [];
     var i = 1;
     while (i < total) {
@@ -722,12 +750,12 @@ fn layout_pass(scene_nodes: &d::UiScene, scene: &var Scene, phase: Int, margin: 
                 }
                 // 更深的层还没建立时用默认值补齐。
                 while (ys.len() <= level) {
-                    ys.push(layout_top(&theme));
-                    xs.push(layout_margin(&theme));
+                    ys.push(origin);
+                    xs.push(origin);
                     gaps.push(layout_min_gap(&theme));
                 }
-                var y = at_or(ys, level, layout_top(&theme));
-                var x = at_or(xs, level, layout_margin(&theme));
+                var y = at_or(ys, level, origin);
+                var x = at_or(xs, level, origin);
                 let gap = at_or(gaps, level, layout_min_gap(&theme));
                 let handle = handle_of_quiet(scene, current.name);
                 let code = node_style_code(&current);
@@ -746,14 +774,21 @@ fn layout_pass(scene_nodes: &d::UiScene, scene: &var Scene, phase: Int, margin: 
                 if (height <= 0) {
                     height = layout_default_height(&theme);
                 }
+                // 容器（col / row）本身不占位：它的子节点在它的 `pad` 内排布，父层光标
+                // 只按「该容器最终的纵向/横向占用」推进（win32 后端没有盒子控件，容器
+                // 句柄就是父窗体，不能对它们调用 widget_place）；第一趟也不把它算进
+                // 内容包围盒（容器没有自己的默认尺寸语义）。
+                let is_container = current.kind == d::NODE_COL || current.kind == d::NODE_ROW;
                 // 根 `panel` 是顶层窗体本身，不是可摆放的子控件：它的尺寸与位置由
                 // `create_window_for` 的 `window_set_default_size` + `window_center`
                 // 决定。若对根句柄调用 `widget_place`（MoveWindow），窗体就会被缩成
                 // 控件默认尺寸 120x30。
                 if (phase == 0) {
-                    bounds = bounds_grow(bounds, x, y, width, height);
+                    if (!is_container) {
+                        bounds = bounds_grow(bounds, x, y, width, height);
+                    }
                 } else {
-                    if (handle != 0 && handle != scene.root) {
+                    if (handle != 0 && handle != scene.root && !is_container) {
                         backend::widget_place(handle, x, y, width, height);
                     }
                     // 标签在 win32 上由封装层自绘（STATIC 的背景固定为系统灰，见 paint_labels）。
@@ -761,10 +796,6 @@ fn layout_pass(scene_nodes: &d::UiScene, scene: &var Scene, phase: Int, margin: 
                         collect_label(scene, &current, x, y);
                     }
                 }
-                // 容器（col / row）本身不占位：它的子节点在它的 `pad` 内排布，父层光标
-                // 只按「该容器最终的纵向/横向占用」推进（win32 后端没有盒子控件，容器
-                // 句柄就是父窗体，不能对它们调用 widget_place）。
-                let is_container = current.kind == d::NODE_COL || current.kind == d::NODE_ROW;
                 if (!is_container) {
                     // 推进该层的光标：整个容器或单个控件都按同一水平行游标推进。
                     if (current.kind == d::NODE_ROW) {
@@ -800,20 +831,44 @@ fn layout_pass(scene_nodes: &d::UiScene, scene: &var Scene, phase: Int, margin: 
         i += 1;
     }
     if (phase == 0) {
-        let area_w = layout_area_width(scene.window_width, &theme);
-        let area_h = layout_area_height(scene.window_height, &theme);
-        let top_pad = layout_margin(&theme);
-        scene.margin = uniform_margin(bounds, area_w, area_h, top_pad);
+        let area_w = layout_area_width(scene.root, scene.window_width, &theme);
+        let area_h = layout_area_height(scene.root, scene.window_height, &theme);
+        scene.margin = uniform_margin(bounds, area_w, area_h, container_pad);
     }
     return;
 }
 
 /// 两趟布局的总入口：先量内容包围盒，再按统一边距摆放。
 fn layout_all(scene_nodes: &d::UiScene, scene: &var Scene) -> Unit {
+    scene.container_pad = root_container_pad(scene_nodes);
     layout_pass(scene_nodes, scene, 0, 0);
     let margin = scene.margin;
     layout_pass(scene_nodes, scene, 1, margin);
     return;
+}
+
+/// 根 `panel` 下第一个 `col` 容器的 `pad`（四边内边距）。
+///
+/// 没有这样的容器时返回 0，布局退化为「仅按统一边距居中」。
+fn root_container_pad(scene_nodes: &d::UiScene) -> Int {
+    let total = d::scene_len(scene_nodes);
+    var pad = 0;
+    var i = 1;
+    while (i < total) {
+        let node = d::scene_node(scene_nodes, i);
+        match (node) {
+            case some(current) => {
+                if (pad <= 0 && current.kind == d::NODE_COL && current.depth == 1) {
+                    pad = current.pad;
+                }
+            }
+            case none => {
+                return pad;
+            }
+        }
+        i += 1;
+    }
+    return pad;
 }
 
 /// 生成把第 level 项替换为 value 的新数组（0.6.25 不支持数组下标赋值）。

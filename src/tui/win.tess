@@ -1072,7 +1072,13 @@ pub fn window_get_title_ptr(window: Int) -> Int {
     return 0;
 }
 
-/// 设置窗体尺寸。
+/// 设置窗体**客户区**尺寸（width × height 是客户区大小，不是含边框的外框大小）。
+///
+/// 与 GTK 的 `gtk_window_set_default_size` 语义一致：布局与内容坐标都以客户区为基准。
+/// Win32 的 `MoveWindow` 给的是**外框**尺寸（含左右边框与标题栏），直接用它会让客户区
+/// 比声明值小一圈（480x200 的窗体实际客户区只有 464x161），内容按 480 摆放就被右侧裁掉，
+/// 右侧留白退化为 0。因此这里先按 w × h 摆放并量出非客户区的额外宽高，再放大外框，
+/// 使客户区恰好为 w × h。
 pub fn window_set_default_size(window: Int, width: Int, height: Int) -> Unit {
     if (!window_alive(window)) {
         return;
@@ -1088,7 +1094,46 @@ pub fn window_set_default_size(window: Int, width: Int, height: Int) -> Unit {
     unsafe {
         MoveWindow(window, 140, 140, w, h, 1);
     };
+    let extra_w = window_frame_extra(window, 0);
+    let extra_h = window_frame_extra(window, 1);
+    unsafe {
+        MoveWindow(window, 140, 140, w + extra_w, h + extra_h, 1);
+    };
     return;
+}
+
+/// 非客户区（左右边框 / 标题栏与下边框）占用的额外宽高：`GetWindowRect` 的外框尺寸
+/// 减去 `GetClientRect` 的客户区尺寸；`which` 为 0 取宽、1 取高。失败或负值返回 0。
+fn window_frame_extra(window: Int, which: Int) -> Int {
+    let wr = alloc_zero(16);
+    if (wr == 0) {
+        return 0;
+    }
+    let cr = alloc_zero(16);
+    if (cr == 0) {
+        free_mem(wr);
+        return 0;
+    }
+    unsafe {
+        GetWindowRect(window, wr);
+        GetClientRect(window, cr);
+    };
+    var frame = 0;
+    if (which == 0) {
+        let outer = d::sign_extend_i32(d::load_u32_le(wr, 8)) - d::sign_extend_i32(d::load_u32_le(wr, 0));
+        let inner = d::sign_extend_i32(d::load_u32_le(cr, 8)) - d::sign_extend_i32(d::load_u32_le(cr, 0));
+        frame = outer - inner;
+    } else {
+        let outer = d::sign_extend_i32(d::load_u32_le(wr, 12)) - d::sign_extend_i32(d::load_u32_le(wr, 4));
+        let inner = d::sign_extend_i32(d::load_u32_le(cr, 12)) - d::sign_extend_i32(d::load_u32_le(cr, 4));
+        frame = outer - inner;
+    }
+    free_mem(wr);
+    free_mem(cr);
+    if (frame < 0) {
+        return 0;
+    }
+    return frame;
 }
 
 /// 按主题设置窗体背景色与默认字号。

@@ -22,16 +22,16 @@ Tess.Tui 是 Tess 语言的跨平台 GUI 框架仓库，按《Tess 项目规范�
   - `domain.tess` — 纯逻辑层（错误消息与判定、统一 UI 语法解析、UTF-8↔UTF-16、原生内存辅助、布局常量、受控主题/样式名与 `parse_color`）。
   - `theme.tess` — 纯逻辑层：标准美化样式的**主题设计令牌**（light/dark）、令牌→COLORREF、每类节点的默认样式表（`node_style`）与受控样式名。
   - `app.tess` — 封装层：后端识别、能力位、事件循环推进、系统通知。
-  - `view.tess` — 封装层：场景句柄表（`Scene` / `Entry`）、控件创建、状态操作、挂载；按主题下发字号/配色/默认尺寸（背景取 `theme::node_style_back_color`），`layout_pass` 的间距与控件尺寸取自主题令牌；布局为两趟（先量内容包围盒、再用 `uniform_margin` 算四边统一边距，结果落 `Scene.margin`）。
+  - `view.tess` — 封装层：场景句柄表（`Scene` / `Entry`）、控件创建、状态操作、挂载；按主题下发字号/配色/默认尺寸（背景取 `theme::node_style_back_color`），`layout_pass` 的间距与控件尺寸取自主题令牌；布局为两趟（先量内容包围盒、再用 `uniform_margin` 先扣 `2 * pad` 再取两轴较小余量，结果落 `Scene.margin`），客户区取后端实测尺寸（`window_get_width/height`），容器 `pad` 只在派生子层时加一次。
   - `win.tess` — Windows 后端（`win32`：系统默认窗口过程 `DefWindowProcW` + `CreateWindowExW`
     真实创建顶层窗体与 `STATIC`/`BUTTON`/`EDIT` 标准控件子窗口；窗体画刷用 `surface` 令牌实心刷，
     `widget_set_colors` 对「透明」背景回退窗体背景色，BUTTON 保持原生外观）。
   - `posix.tess` — GTK 3 后端（`gtk`，`posix` 构建时覆盖 `win.tess` 并替换库名与平台字面量）。
-- 测试：`tests/tui_logic_test.tess`（33 例）、`tests/tui_backend_test.tess`（13 例，含四边统一边距回归）、
+- 测试：`tests/tui_logic_test.tess`（33 例）、`tests/tui_backend_test.tess`（14 例，含四边统一边距 / 客户区尺寸 / 左右留白回归）、
   `tests/tui_plugin_smoke.tess`（导出层冒烟）、`tests/tui_test_helpers.tess`（辅助）。
 - 示例：`examples/`（`tess_tui_examples`，**纯 GUI 程序**：双击显示窗体，无子命令、无控制台；
   Windows 构建产物 PE 子系统改写为 `2`（`IMAGE_SUBSYSTEM_WINDOWS_GUI`））。
-- 验证程度：`tessc fmt --check` / `check` / `test`（23 例全过）/ `build.ps1`（win 与 posix）/
+- 验证程度：`tessc fmt --check` / `check` / `test`（logic 33 + backend 14 全过）/ `build.ps1`（win 与 posix）/
   插件冒烟 / 示例（双击启动 → 显示窗体 → `WM_CLOSE` 关闭 → 退出码 0）均已通过。
 
 ## Important constraints
@@ -130,11 +130,21 @@ git status --short --untracked-files=all
   `backend::window_draw_text`（`GetDC` + `TextOutW`）在窗体 DC 上自绘；`Scene.paint_labels`
   记录坐标与文本，`hide_labels` 隐藏 STATIC 控件（否则盖住自绘文字）。gtk 后端
   `window_draw_text` 为空实现（`GtkLabel` 自带透明绘制）。
-- **布局两趟化（四边边距相同）**：`view::layout_pass(..., phase, margin)` 先量内容包围盒
-  （`phase = 0`，只算不摆），再用 `view::uniform_margin` 算出**四边统一边距**
-  `m = min((客户区宽-内容宽)/2, (客户区高-内容高)/2)`（受该层容器 `pad` 封顶、溢出时收敛为 0），
-  最后 `phase = 1` 按该边距重排并 `widget_place`；入口是 `view::layout_all`，结果留在
-  `Scene.margin`（`view::scene_margin` 可查）。gtk 后端 `widget_place` 为空实现，仍由 GtkBox 排布。
+- **布局两趟化（左右留白相等）**：`view::layout_pass(..., phase, margin)` 先量内容包围盒
+  （`phase = 0`，起点 0、只算不摆、容器节点不参与包围盒），再用 `view::uniform_margin` 算出
+  **统一边距** `m = min((客户区宽-2*pad-内容宽)/2, (客户区高-2*pad-内容高)/2)`（溢出时收敛为 0；
+  不再把 `pad` 当留白上限封顶），最后 `phase = 1` 从 `margin` 起摆并 `widget_place`；
+  入口是 `view::layout_all`，结果留在 `Scene.margin`（`view::scene_margin` 可查）。
+  容器 `col/row` 的 `pad` 只在派生子层时加一次（两趟顶层起点都不叠加），故左留白 =
+  右留白 = `pad + m`（`view::scene_container_pad` 可查根 `col` 的 `pad`）。
+- **声明尺寸 = 客户区尺寸**：`panel` 的 `width x height`（缺省主题 `900x600`）是**客户区**
+  尺寸。Win32 的 `MoveWindow` 给的是外框，直接照搬会让客户区少一圈边框 + 标题栏
+  （480x200 → 客户区 464x161），内容按 480 摆放就被右侧裁掉、右留白退化为 0。因此
+  `window_set_default_size` 先量 `window_frame_extra`（`GetWindowRect` − `GetClientRect`）
+  再放大外框；`view::create_window_for` 先设 `window_set_resizable`（改样式会影响边框厚度）
+  再定尺寸再居中；布局的 `layout_area_width/height` 一律取**实测客户区**（取不到才回退
+  声明值 / 主题默认）。gtk 后端 `gtk_window_set_default_size` 本来就是客户区语义，`widget_place`
+  为空实现（GtkBox 排布）。
 - **点击事件（无回调路线）**：`WM_COMMAND` 由 `SendMessage` 直达父窗口、不进消息队列，因此 win32
   后端在 `iterate` 里旁听队列中的 `WM_LBUTTONUP`（`msg.hwnd` 即被点子控件；另兼容
   `WM_COMMAND`/`BN_CLICKED`），把被点击按钮记到挂在窗体上的「点击登记表」（`SetPropW`），由
