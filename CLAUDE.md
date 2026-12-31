@@ -22,11 +22,12 @@ Tess.Tui 是 Tess 语言的跨平台 GUI 框架仓库，按《Tess 项目规范�
   - `domain.tess` — 纯逻辑层（错误消息与判定、统一 UI 语法解析、UTF-8↔UTF-16、原生内存辅助、布局常量、受控主题/样式名与 `parse_color`）。
   - `theme.tess` — 纯逻辑层：标准美化样式的**主题设计令牌**（light/dark）、令牌→COLORREF、每类节点的默认样式表（`node_style`）与受控样式名。
   - `app.tess` — 封装层：后端识别、能力位、事件循环推进、系统通知。
-  - `view.tess` — 封装层：场景句柄表（`Scene` / `Entry`）、控件创建、状态操作、挂载；按主题下发字号/配色/默认尺寸，`layout_pass` 的间距与控件尺寸取自主题令牌。
+  - `view.tess` — 封装层：场景句柄表（`Scene` / `Entry`）、控件创建、状态操作、挂载；按主题下发字号/配色/默认尺寸（背景取 `theme::node_style_back_color`），`layout_pass` 的间距与控件尺寸取自主题令牌；布局为两趟（先量内容包围盒、再用 `uniform_margin` 算四边统一边距，结果落 `Scene.margin`）。
   - `win.tess` — Windows 后端（`win32`：系统默认窗口过程 `DefWindowProcW` + `CreateWindowExW`
-    真实创建顶层窗体与 `STATIC`/`BUTTON`/`EDIT` 标准控件子窗口）。
+    真实创建顶层窗体与 `STATIC`/`BUTTON`/`EDIT` 标准控件子窗口；窗体画刷用 `surface` 令牌实心刷，
+    `widget_set_colors` 对「透明」背景回退窗体背景色，BUTTON 保持原生外观）。
   - `posix.tess` — GTK 3 后端（`gtk`，`posix` 构建时覆盖 `win.tess` 并替换库名与平台字面量）。
-- 测试：`tests/tui_logic_test.tess`（25 例）、`tests/tui_backend_test.tess`（9 例）、
+- 测试：`tests/tui_logic_test.tess`（33 例）、`tests/tui_backend_test.tess`（13 例，含四边统一边距回归）、
   `tests/tui_plugin_smoke.tess`（导出层冒烟）、`tests/tui_test_helpers.tess`（辅助）。
 - 示例：`examples/`（`tess_tui_examples`，**纯 GUI 程序**：双击显示窗体，无子命令、无控制台；
   Windows 构建产物 PE 子系统改写为 `2`（`IMAGE_SUBSYSTEM_WINDOWS_GUI`））。
@@ -115,8 +116,40 @@ git status --short --untracked-files=all
 - 统一 UI 语法：`节点 位置参数 key=value`（一行一条），`{}` 显式块，`#` 注释，缩进无语义。
 - **标准美化样式**：主题令牌只在 `theme.tess` 定义（light/dark + 间距/字号/控件尺寸）；
   场景属性新增 `theme=`（仅 panel，light|dark）、`style=`（default|title|muted|primary|danger）、
-  `font=`（>=0）、`color=`（只接 `#RRGGBB`/`#RGB`）；**受控取值，未知一律 `parse error`**。
+  `font=`（>=0）、`color=`（只接 `#RRGGBB`/`#RGB`）、`back=`（背景色覆盖，`panel back=#FFFFFF`
+  即纯白窗体，`surface` 令牌一并替换，`theme::theme_with_surface`）、`resizable=`（仅 panel，
+  默认 true，false = 固定尺寸/不可最大化）、`action=`（点击动作模板，`{控件名}` 展开为该控件
+  当前文本）；**受控取值，未知一律 `parse error`**。
+- **窗体底色与固定尺寸**：`window_set_theme` 另以 `SetClassLongPtrW(GCLP_HBRBACKGROUND)` 替换
+  窗口类画刷（`panel back=` 才真正改变窗体客户区底色）；`window_set_resizable` 去掉
+  `WS_THICKFRAME`/`WS_MAXIMIZEBOX` 并删系统菜单「最大化/大小」（gtk：
+  `gtk_window_set_resizable`）。`window_background_color`（`WM_GETBKCOLOR`）恒为 0：`WM_SETBKCOLOR`
+  不被 `DefWindowProc` 记录，不要依赖它。
+- **标签自绘（win32）**：Win32 `STATIC` 只认 `WM_CTLCOLORSTATIC` 的系统灰刷，`WM_SETBKCOLOR` 无效，
+  而 Tess 不能注册窗口过程 → win32 的 `label` 建成无边框只读 EDIT，并在 `view::show` 后由
+  `backend::window_draw_text`（`GetDC` + `TextOutW`）在窗体 DC 上自绘；`Scene.paint_labels`
+  记录坐标与文本，`hide_labels` 隐藏 STATIC 控件（否则盖住自绘文字）。gtk 后端
+  `window_draw_text` 为空实现（`GtkLabel` 自带透明绘制）。
+- **布局两趟化（四边边距相同）**：`view::layout_pass(..., phase, margin)` 先量内容包围盒
+  （`phase = 0`，只算不摆），再用 `view::uniform_margin` 算出**四边统一边距**
+  `m = min((客户区宽-内容宽)/2, (客户区高-内容高)/2)`（受该层容器 `pad` 封顶、溢出时收敛为 0），
+  最后 `phase = 1` 按该边距重排并 `widget_place`；入口是 `view::layout_all`，结果留在
+  `Scene.margin`（`view::scene_margin` 可查）。gtk 后端 `widget_place` 为空实现，仍由 GtkBox 排布。
+- **点击事件（无回调路线）**：`WM_COMMAND` 由 `SendMessage` 直达父窗口、不进消息队列，因此 win32
+  后端在 `iterate` 里旁听队列中的 `WM_LBUTTONUP`（`msg.hwnd` 即被点子控件；另兼容
+  `WM_COMMAND`/`BN_CLICKED`），把被点击按钮记到挂在窗体上的「点击登记表」（`SetPropW`），由
+  `take_click` 取走；`view::run_until_closed` 每轮泵后 `dispatch_click` → `expand_action`
+  （`{控件名}` → 控件文本）→ `message_dialog` 弹窗。gtk 后端 `take_click` 恒返回 0（无回调路线）。
+  **注意**：`wide_equals` 已改为 ASCII 大小写不敏感（`GetClassNameW` 返回 `Button`/`Edit`，类名常量
+  是大写），否则 `control_class_kind` 恒为 -1。
   `panel` 不写尺寸时用主题默认 `900x600` 并居中（`DEFAULT_WIDTH/DEFAULT_HEIGHT`），
   节点缺省尺寸/间距/字号/配色均来自 `theme::node_style`，不再硬编码。
+- **控件默认背景**：`text` / `check`（文本与选框）默认**透明**，其余节点取窗体底色
+  （`panel` 为 `surface`，`button` 的 `primary`/`danger` 为实心色块）。语义在
+  `theme::node_style_background(kind, style)`（0 透明 / 1 与窗体一致 / 2 填充），实际下发的
+  COLORREF 由 `theme::node_style_back_color(kind, theme, style)` 解析（`0` 表示透明）。后端
+  无真正透明时**回退为窗体背景色**：win32 `widget_set_colors` 收到 `background = 0` 时把
+  STATIC/EDIT 控件刷成 `window_background`（顶层窗体 `WM_GETBKCOLOR`，未设回退 `light` 的
+  `surface`）；gtk 收到 `0` 不下发背景（标签/复选框本身透明绘制）。
 - 新增规范/约束时同步更新 `doc/Tess项目规范.md`、`README.md`、`CLAUDE.md` 三处。
   （`doc/` 为历史只读文档，本次仅在 `README.md`、`CLAUDE.md` 同步。）

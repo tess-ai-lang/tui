@@ -72,6 +72,17 @@ extern "user32.dll" fn LoadIconW(instance: Int, icon_name: Int) -> Int;
 extern "user32.dll" fn GetSysColorBrush(index: Int) -> Int;
 extern "user32.dll" fn GetWindowRect(hwnd: Int, rect: Int) -> Int;
 extern "user32.dll" fn SetParent(hwnd: Int, parent: Int) -> Int;
+extern "user32.dll" fn GetClassNameW(hwnd: Int, buffer: Int, max_count: Int) -> Int;
+extern "user32.dll" fn GetParent(hwnd: Int) -> Int;
+extern "user32.dll" fn GetWindowLongPtrW(hwnd: Int, index: Int) -> Int;
+extern "user32.dll" fn SetPropW(hwnd: Int, name: Int, data: Int) -> Int;
+extern "user32.dll" fn GetPropW(hwnd: Int, name: Int) -> Int;
+extern "user32.dll" fn RemovePropW(hwnd: Int, name: Int) -> Int;
+extern "user32.dll" fn SetWindowLongPtrW(hwnd: Int, index: Int, value: Int) -> Int;
+extern "user32.dll" fn SetClassLongPtrW(hwnd: Int, index: Int, value: Int) -> Int;
+extern "user32.dll" fn GetClassLongPtrW(hwnd: Int, index: Int) -> Int;
+extern "user32.dll" fn GetSystemMenu(hwnd: Int, revert: Int) -> Int;
+extern "user32.dll" fn DeleteMenu(menu: Int, item: Int, flags: Int) -> Int;
 
 // ---- gdi32.dll ----
 
@@ -453,15 +464,9 @@ pub fn load_arrow_cursor() -> Int {
     return cursor;
 }
 
-/// 窗口背景画刷（WNDCLASSEXW.hbrBackground 用系统 COLOR_WINDOW 画刷）。
-/// 若之前由 `window_set_theme` 指定了主题背景色，则用该色刷（无进程级全局状态可用，
-/// 因此这里只做「无主题」时的默认画刷：系统 COLOR_WINDOW）。
+/// 窗口背景画刷（WNDCLASSEXW.hbrBackground）：标准样式下就是主题 `surface` 令牌的实心刷。
 pub fn window_brush() -> Int {
-    var brush: Int = 0;
-    unsafe {
-        brush = GetSysColorBrush(5);
-    };
-    return brush;
+    return surface_brush();
 }
 
 /// 窗口图标（IDI_APPLICATION）；缺省窗口类图标为空。
@@ -600,6 +605,35 @@ pub fn text_out(hdc: Int, x: Int, y: Int, text_utf16: Int, count: Int) -> Int {
     return rc;
 }
 
+/// 在窗体客户区直接绘制一段文字（透明背景，`color` 为 COLORREF，0 用默认黑）。
+///
+/// Win32 的 STATIC 标签背景固定为系统灰刷（`WM_CTLCOLORSTATIC` 由 `DefWindowProc`
+/// 回答，Tess 无法注册窗口过程替换它），`WM_SETBKCOLOR` 对它无效；因此标准样式下
+/// 「与窗体底色一致」的标签由封装层在窗体 DC 上自绘实现（`view::paint_labels`）。
+pub fn window_draw_text(window: Int, x: Int, y: Int, text: String, color: Int) -> Unit {
+    if (!window_alive(window)) {
+        return;
+    }
+    let buffer = text_buffer(text);
+    if (buffer == 0) {
+        return;
+    }
+    let hdc = get_dc(window);
+    if (hdc == 0) {
+        free_mem(buffer);
+        return;
+    }
+    let units = d::utf16_length(&text);
+    set_bk_mode(hdc, 1);
+    if (color > 0) {
+        set_text_color(hdc, color);
+    }
+    text_out(hdc, x, y, buffer, units);
+    release_dc(window, hdc);
+    free_mem(buffer);
+    return;
+}
+
 /// 桌面窗口句柄（系统级消息泵的 hwnd 过滤，0 表示不过滤）。
 pub fn desktop_window() -> Int {
     var hwnd: Int = 0;
@@ -618,6 +652,11 @@ pub fn gtk_init() -> Int {
 
 /// Windows 后端不用 GTK 事件循环：按 PeekMessage 泵处理一条消息（1 = 处理了消息，
 /// 0 = 没有待处理消息，-1 = 内存不足）。
+///
+/// 分发前先旁听一遍消息：`WM_COMMAND`（0x0111）的高 16 位是通知码、`BN_CLICKED` 是 0，
+/// 此时 `lParam` 就是被点击控件的句柄。Tess 无法注册窗口过程（回调），因此点击事件
+/// 以「泵消息时记录 + 宿主轮询 `take_click`」的方式暴露，语义等价于 GTK 的
+/// `button_clicked`。
 pub fn iterate(blocking: Bool) -> Int {
     let msg = alloc_zero(48);
     if (msg == 0) {
@@ -628,6 +667,7 @@ pub fn iterate(blocking: Bool) -> Int {
         found = PeekMessageW(msg, 0, 0, 0, 1);
     };
     if (found != 0) {
+        record_click(msg);
         translate_message(msg);
         dispatch_message(msg);
     }
@@ -636,6 +676,131 @@ pub fn iterate(blocking: Bool) -> Int {
         return 0;
     }
     return 1;
+}
+
+/// 待处理点击的窗口属性名（ASCII，`SetPropW` 只接受宽字符串，这里转成宽缓冲）。
+const CLICK_PROP_NAME: String = "TessTuiPendingClick";
+
+/// 旁听一条已取出的消息：`WM_COMMAND`（0x0111）且通知码为 `BN_CLICKED`（0）时，
+/// 把被点击控件句柄（`lParam`）记到「点击登记表」上。
+///
+/// 登记表是一小块原生内存（首 8 字节 = 待处理点击的控件句柄，0 表示没有），以
+/// `SetPropW` 挂在被点击控件所属的顶层窗体上，因此跨调用存活且按窗体隔离
+/// （Tess 没有全局可变变量）。MSG 布局：`hwnd@0`、`message@8`、`wParam@16`、
+/// `lParam@24`（x64 下 8 字节对齐）。
+fn record_click(msg: Int) -> Unit {
+    let message = d::load_u32_le(msg, 8);
+    var control = 0;
+    if (message == 0x0111) {
+        // WM_COMMAND：HIWORD(wParam) 是通知码，BN_CLICKED(0) 时 lParam 是被点击控件。
+        let wparam = d::load_u32_le(msg, 16);
+        let code = (wparam >> 16) & 0xFFFF;
+        if (code == 0) {
+            control = d::load_ptr(msg, 24);
+        }
+    } else if (message == 0x0202) {
+        // WM_LBUTTONUP：鼠标消息进消息队列（SendMessage 的 WM_COMMAND 不进队列，
+        // 因此这里以鼠标抬起作为点击判定——msg.hwnd 就是被点的子控件。
+        control = d::load_ptr(msg, 0);
+    }
+    if (control == 0) {
+        return;
+    }
+    // 只认 BUTTON 类（按钮 / 复选框）的点击。
+    if (control_class_kind(control) != 1) {
+        return;
+    }
+    let owner = top_window_of(control);
+    if (owner == 0) {
+        return;
+    }
+    let table = click_table(owner);
+    if (table == 0) {
+        return;
+    }
+    d::store_ptr(table, 0, control);
+    return;
+}
+
+/// 取走登记的点击控件句柄（没有则返回 0）。取走后清空登记，避免重复触发。
+pub fn take_click(window: Int) -> Int {
+    if (!window_alive(window)) {
+        return 0;
+    }
+    let table = existing_click_table(window);
+    if (table == 0) {
+        return 0;
+    }
+    let control = d::load_ptr(table, 0);
+    if (control != 0) {
+        d::store_ptr(table, 0, 0);
+    }
+    return control;
+}
+
+/// 向上找到顶层窗体（自身即顶层时返回自身）。
+fn top_window_of(hwnd: Int) -> Int {
+    var current = hwnd;
+    var i = 0;
+    while (i < 16) {
+        var owner: Int = 0;
+        unsafe {
+            owner = GetParent(current);
+        };
+        if (owner == 0 || owner == current) {
+            break;
+        }
+        current = owner;
+        i += 1;
+    }
+    return current;
+}
+
+/// 取（必要时创建）挂在窗体上的点击登记表指针。
+fn click_table(window: Int) -> Int {
+    let existing = existing_click_table(window);
+    if (existing != 0) {
+        return existing;
+    }
+    let table = alloc_zero(8);
+    if (table == 0) {
+        return 0;
+    }
+    let name = wide_cstr(CLICK_PROP_NAME);
+    if (name == 0) {
+        free_mem(table);
+        return 0;
+    }
+    unsafe {
+        SetPropW(window, name, table);
+    };
+    free_mem(name);
+    return table;
+}
+
+/// 已经挂在窗体上的点击登记表指针（没有则返回 0）。
+fn existing_click_table(window: Int) -> Int {
+    if (window == 0) {
+        return 0;
+    }
+    let name = wide_cstr(CLICK_PROP_NAME);
+    if (name == 0) {
+        return 0;
+    }
+    let table = get_prop(window, name);
+    free_mem(name);
+    return table;
+}
+
+fn get_prop(window: Int, name: Int) -> Int {
+    if (!window_alive(window)) {
+        return 0;
+    }
+    var value: Int = 0;
+    unsafe {
+        value = GetPropW(window, name);
+    };
+    return value;
 }
 
 /// 是否有待处理消息。
@@ -676,6 +841,106 @@ fn child_style() -> Int {
     return 0x40000000 + 0x10000000;
 }
 
+/// 控件类名（宽字符常量，供 `GetClassNameW` 判定控件类型）。
+/// 返回新分配的 UTF-16 缓冲（调用方 free_mem）；无法分配返回 0。
+fn class_name_buffer(kind: Int) -> Int {
+    if (kind == 0) {
+        return wide_cstr("STATIC");
+    }
+    if (kind == 1) {
+        return wide_cstr("BUTTON");
+    }
+    return wide_cstr("EDIT");
+}
+
+/// 从 NUL 终止的 UTF-16 原生缓冲取码元个数。
+fn wide_units(buffer: Int) -> Int {
+    var count = 0;
+    var stop = false;
+    while (!stop) {
+        if (d::load_u16_le(buffer, count * 2) == 0) {
+            stop = true;
+        } else {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+/// 两个 NUL 终止的 UTF-16 字符串是否等值（逐码元比较）。
+fn wide_equals(left: Int, right: Int) -> Bool {
+    if (left == 0 || right == 0) {
+        return false;
+    }
+    let total = wide_units(left);
+    if (total != wide_units(right)) {
+        return false;
+    }
+    var i = 0;
+    while (i < total) {
+        // 按 ASCII 大小写不敏感比较：Win32 的 GetClassNameW 返回「Button」「Edit」等
+        // 混合大小写的类名，而类名常量写的是大写（"BUTTON"）。
+        if (wide_fold(d::load_u16_le(left, i * 2)) != wide_fold(d::load_u16_le(right, i * 2))) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// UTF-16 码元的 ASCII 折叠（A-Z → a-z），用于类名比较。
+fn wide_fold(code: Int) -> Int {
+    if (code >= 65 && code <= 90) {
+        return code + 32;
+    }
+    return code;
+}
+
+/// 控件实属的控件类：0 = STATIC，1 = BUTTON，2 = EDIT，未知 = -1。
+/// STATIC 与 EDIT 自己处理 `WM_CTLCOLORSTATIC` / `WM_CTLCOLOREDIT`，背景可以刷成窗体色
+/// （等价于「无法透明就与窗体背景色一致」）；BUTTON 由系统主题绘制，只认 `WM_CTLCOLORBTN`。
+fn control_class_kind(hwnd: Int) -> Int {
+    if (!window_alive(hwnd)) {
+        return -1;
+    }
+    let buffer = alloc_zero(128);
+    if (buffer == 0) {
+        return -1;
+    }
+    unsafe {
+        GetClassNameW(hwnd, buffer, 64);
+    };
+    let static_name = class_name_buffer(0);
+    if (static_name != 0) {
+        let matched = wide_equals(buffer, static_name);
+        free_mem(static_name);
+        if (matched) {
+            free_mem(buffer);
+            return 0;
+        }
+    }
+    let button_name = class_name_buffer(1);
+    if (button_name != 0) {
+        let matched = wide_equals(buffer, button_name);
+        free_mem(button_name);
+        if (matched) {
+            free_mem(buffer);
+            return 1;
+        }
+    }
+    let edit_name = class_name_buffer(2);
+    if (edit_name != 0) {
+        let matched = wide_equals(buffer, edit_name);
+        free_mem(edit_name);
+        if (matched) {
+            free_mem(buffer);
+            return 2;
+        }
+    }
+    free_mem(buffer);
+    return -1;
+}
+
 /// 句柄有效时返回 true。
 fn window_alive(hwnd: Int) -> Bool {
     if (hwnd <= 0) {
@@ -690,6 +955,11 @@ fn window_alive(hwnd: Int) -> Bool {
 
 /// 在已存在的父窗体/容器中创建标准子控件（STATIC / BUTTON / EDIT）。
 fn create_child(parent: Int, class_name: String, text: String, style: Int, x: Int, y: Int, width: Int, height: Int) -> Int {
+    return create_child_ex(parent, class_name, text, style, 0, x, y, width, height);
+}
+
+/// 同上，但可指定扩展样式（如 EDIT 的 `WS_EX_CLIENTEDGE` 灰色边框）。
+fn create_child_ex(parent: Int, class_name: String, text: String, style: Int, exstyle: Int, x: Int, y: Int, width: Int, height: Int) -> Int {
     if (!window_alive(parent)) {
         return 0;
     }
@@ -704,7 +974,7 @@ fn create_child(parent: Int, class_name: String, text: String, style: Int, x: In
     }
     var handle: Int = 0;
     unsafe {
-        handle = CreateWindowExW(0, class_buffer, text_buffer_ptr, style, x, y, width, height, parent, 0, module_handle(), 0);
+        handle = CreateWindowExW(exstyle, class_buffer, text_buffer_ptr, style, x, y, width, height, parent, 0, module_handle(), 0);
     };
     free_mem(class_buffer);
     free_mem(text_buffer_ptr);
@@ -775,7 +1045,7 @@ pub fn window_new() -> Int {
     if (class_buffer == 0) {
         return 0;
     }
-    let atom = register_class(class_buffer, default_window_proc(), window_brush(), load_arrow_cursor(), module_handle());
+    let atom = register_class(class_buffer, default_window_proc(), surface_brush(), load_arrow_cursor(), module_handle());
     if (atom == 0) {
         free_mem(class_buffer);
         return 0;
@@ -821,15 +1091,76 @@ pub fn window_set_default_size(window: Int, width: Int, height: Int) -> Unit {
     return;
 }
 
-/// 按主题设置窗体背景色与默认字号（背景色供后续 `window_brush()` 使用，字号作为
-/// 控件默认字号）。背景色为 0 时不改画刷；字号 <= 0 时不改字号。
+/// 按主题设置窗体背景色与默认字号。
 ///
-/// 说明：Tess 0.6.25 无进程级全局可变状态，窗口类在 `window_new()` 时已经注册完毕，
-/// 因此本后端的主题背景色以**模块级变量**不可行——主题背景色只在原生层记录（无实际
-/// 着色效果），真实的配色由 `widget_set_colors` 逐个控件下发；窗口客户区仍为系统色。
+/// 窗体客户区画刷在窗口类注册时就已固定（`window_new` 用 `surface_brush()` 创建，
+/// 即主题 `surface` 令牌），无法在创建后更换；这里只把主题底色记到窗体对象上
+/// （`WM_SETBKCOLOR`），供其后创建的子控件在「无法透明」时作为**与窗体一致的背景色**
+/// 取用（`widget_set_colors` → `window_background`）。字号由 `widget_set_font` 逐控件下发。
 pub fn window_set_theme(window: Int, background: Int, font_size: Int) -> Unit {
     if (!window_alive(window)) {
         return;
+    }
+    // 把主题底色记到窗体对象上（WM_SETBKCOLOR），其后创建的子控件就以它为
+    // 「与窗体一致的背景」；同时替换窗口类的客户区画刷（GCLP_HBRBACKGROUND），
+    // 这样窗体自身的客户区（面板底色）也换成本主题的 surface。
+    if (background > 0) {
+        unsafe {
+            SendMessageW(window, 0x0305, 0, background);
+        };
+        set_window_background_brush(window, background);
+    }
+    return;
+}
+
+/// 用给定 COLORREF 的实心刷替换窗口类的客户区画刷（GCLP_HBRBACKGROUND = -10）。
+/// 旧刷不释放（窗口类仍可能引用它），进程退出由系统回收。
+fn set_window_background_brush(window: Int, color: Int) -> Unit {
+    if (!window_alive(window)) {
+        return;
+    }
+    var brush: Int = 0;
+    unsafe {
+        brush = CreateSolidBrush(color);
+    };
+    if (brush == 0) {
+        return;
+    }
+    unsafe {
+        SetClassLongPtrW(window, -10, brush);
+        InvalidateRect(window, 0, 1);
+    };
+    return;
+}
+
+/// 设置窗体是否可调整大小（不可调整时去掉 WS_THICKFRAME / WS_MAXIMIZEBOX，
+/// 并从系统菜单移除「最大化」与「大小」项）。
+pub fn window_set_resizable(window: Int, resizable: Bool) -> Unit {
+    if (!window_alive(window)) {
+        return;
+    }
+    if (resizable) {
+        return;
+    }
+    var style: Int = 0;
+    unsafe {
+        style = GetWindowLongPtrW(window, -16);
+    };
+    // WS_THICKFRAME = 0x00040000，WS_MAXIMIZEBOX = 0x00010000。
+    let stripped = style & (0xFFFFFFFF - 0x00040000 - 0x00010000);
+    unsafe {
+        SetWindowLongPtrW(window, -16, stripped);
+    };
+    var menu: Int = 0;
+    unsafe {
+        menu = GetSystemMenu(window, 0);
+    };
+    if (menu != 0) {
+        // SC_SIZE = 0xF000，SC_MAXIMIZE = 0xF030。
+        unsafe {
+            DeleteMenu(menu, 0xF000, 0);
+            DeleteMenu(menu, 0xF030, 0);
+        };
     }
     return;
 }
@@ -1095,15 +1426,143 @@ pub fn widget_set_colors(widget: Int, foreground: Int, background: Int) -> Unit 
             SendMessageW(widget, 0x0304, 0, foreground);
         };
     }
-    if (background > 0) {
+    let filled = control_back_color(widget, background);
+    if (filled != 0) {
         unsafe {
-            SendMessageW(widget, 0x0305, 0, background);
+            SendMessageW(widget, 0x0305, 0, filled);
         };
     }
+    paint_control_background(widget);
     unsafe {
         InvalidateRect(widget, 0, 1);
     };
     return;
+}
+
+/// 控件背景色的实际下发值。
+///
+/// `background` 为 `0` 表示标准样式的「透明」。Win32 标准控件无法真正透明，因此：
+/// - STATIC（label / space）与 EDIT（input / text）自己处理
+///   `WM_CTLCOLORSTATIC` / `WM_CTLCOLOREDIT`，把 `WM_SETBKCOLOR` 写下的颜色刷成控件
+///   背景即得**与窗体一致的底色**；
+/// - BUTTON（button / check）由系统主题绘制，`WM_SETBKCOLOR` 不生效（保持原生外观）；
+/// - 其它（容器等）不下发背景。
+fn control_back_color(widget: Int, background: Int) -> Int {
+    if (background > 0) {
+        return background;
+    }
+    let kind = control_class_kind(widget);
+    if (kind == 0 || kind == 2) {
+        return window_background(widget);
+    }
+    return 0;
+}
+
+/// 控件当前背景色：`WM_SETBKCOLOR` 写下的值；未设时为 0。
+fn control_background(widget: Int) -> Int {
+    var color: Int = 0;
+    unsafe {
+        color = SendMessageW(widget, 0x030A, 0, 0);
+    };
+    return color;
+}
+
+/// 把 STATIC / EDIT 控件的背景刷成自己当前的 `WM_SETBKCOLOR` 色（与窗体背景一致）。
+///
+/// Win32 标准控件只在自己的窗口过程里用 `WM_CTLCOLOR*` 返回的画刷绘制背景，而
+/// `WM_SETBKCOLOR` 对 STATIC / EDIT 无效；容器（box）在 Win32 后端就是父窗体本身，
+/// 因此这里向父句柄投递 `WM_CTLCOLORSTATIC` / `WM_CTLCOLOREDIT`（wParam = 控件 DC，
+/// lParam = 控件句柄），由 `DefWindowProc` 走标准路径把该控件的 `WM_SETBKCOLOR` 色
+/// 作为背景刷返回。这样「无法透明就与窗体背景色一致」在 Win32 上真正落地。
+fn paint_control_background(widget: Int) -> Unit {
+    let kind = control_class_kind(widget);
+    if (kind != 0 && kind != 2) {
+        return;
+    }
+    let color = control_background(widget);
+    if (color <= 0) {
+        return;
+    }
+    var parent: Int = 0;
+    unsafe {
+        parent = GetParent(widget);
+    };
+    if (parent == 0 || parent == widget) {
+        return;
+    }
+    var hdc: Int = 0;
+    unsafe {
+        hdc = GetDC(widget);
+    };
+    if (hdc == 0) {
+        return;
+    }
+    var message = 0x0138;
+    if (kind == 2) {
+        message = 0x0133;
+    }
+    unsafe {
+        SendMessageW(parent, message, hdc, widget);
+        ReleaseDC(widget, hdc);
+    };
+    return;
+}
+
+/// 与所在窗体一致的背景色：从 `widget` 向上找到顶层窗体，取其 `WM_GETBKCOLOR`；
+/// 窗体未设背景时回退主题 `light` 的 `surface` 令牌（与 `window_set_theme` 同源）。
+fn window_background(widget: Int) -> Int {
+    var window = widget;
+    var i = 0;
+    while (i < 16) {
+        var owner: Int = 0;
+        unsafe {
+            owner = GetParent(window);
+        };
+        if (owner == 0 || owner == window) {
+            break;
+        }
+        window = owner;
+        i += 1;
+    }
+    return window_surface(window);
+}
+
+/// 主题 `surface` 令牌（窗体背景色）的 COLORREF；与 `theme.tess` 的
+/// `light_theme().surface` 保持一致（本后端只依赖 domain，不 import theme）。
+fn surface_color() -> Int {
+    return d::colorref(246, 247, 249);
+}
+
+/// 窗体客户区画刷：用 `surface` 令牌创建实心刷，窗口类注册时传入，
+/// 系统会用它在擦背景时刷窗体客户区，因此窗体底色就是主题的 `surface`
+/// （与「控件回退到窗体背景色」同源）。
+fn surface_brush() -> Int {
+    var brush: Int = 0;
+    unsafe {
+        brush = CreateSolidBrush(surface_color());
+    };
+    return brush;
+}
+
+/// 顶层窗体当前背景色（`WM_GETBKCOLOR`；未设时为 0）。
+pub fn window_background_color(window: Int) -> Int {
+    if (!window_alive(window)) {
+        return 0;
+    }
+    var color: Int = 0;
+    unsafe {
+        color = SendMessageW(window, 0x030A, 0, 0);
+    };
+    return color;
+}
+
+/// 当前主题的窗体背景色（`WM_GETBKCOLOR` 取不到时回退主题 `light` 的 `surface`）。
+fn window_surface(window: Int) -> Int {
+    let color = window_background_color(window);
+    if (color > 0) {
+        return color;
+    }
+    return surface_color();
 }
 
 /// 水平对齐（Win32 后端由布局坐标统一左对齐）。
@@ -1168,7 +1627,17 @@ pub fn box_set_spacing(box: Int, spacing: Int) -> Unit {
 
 /// 标签（STATIC 子窗口）。
 pub fn label_new(parent: Int, text: Int) -> Int {
-    return create_child(parent, "STATIC", "", child_style(), 12, 12, 200, 22);
+    // 用「只读 EDIT（无边框）」而不是 STATIC 来显示标签文本。
+    //
+    // Win32 的 STATIC 只会用 `WM_CTLCOLORSTATIC` 返回的系统刷（`COLOR_BTNFACE`，灰）
+    // 擦自己的底，`WM_SETBKCOLOR` 对它无效；而 Tess 不能注册窗口过程（回调），无法
+    // 自己回答 `WM_CTLCOLORSTATIC`。EDIT 的背景由 `WM_CTLCOLOREDIT` 决定，
+    // `WM_SETBKCOLOR` 对它生效，因此「纯白背景的标签」由只读 EDIT 实现：
+    // `ES_READONLY`(0x0800) 关掉编辑、`ES_MULTILINE`(0x0004) 关掉滚动/换行、
+    // 不加 `WS_EX_CLIENTEDGE` 因此没有边框，背景就是下发的颜色（无边框时
+    // 文本也贴合矩形左上角）。
+    let style = child_style() + 0x0800 + 0x0004;
+    return create_child_ex(parent, "EDIT", "", style, 0, 12, 12, 200, 22);
 }
 
 /// 设置标签文本。
@@ -1216,10 +1685,11 @@ pub fn button_click(button: Int) -> Unit {
     return;
 }
 
-/// 输入框（EDIT 子窗口，ES_AUTOHSCROLL | WS_TABSTOP）。
+/// 输入框（EDIT 子窗口，ES_AUTOHSCROLL | WS_TABSTOP，带 `WS_EX_CLIENTEDGE` 灰色边框）。
 pub fn entry_new(parent: Int) -> Int {
     let style = child_style() + 0x00000080 + 0x00010000;
-    return create_child(parent, "EDIT", "", style, 12, 12, 240, 26);
+    // WS_EX_CLIENTEDGE = 0x00000200：系统立体灰色边框。
+    return create_child_ex(parent, "EDIT", "", style, 0x00000200, 12, 12, 240, 26);
 }
 
 /// 设置输入框文本。

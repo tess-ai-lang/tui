@@ -308,3 +308,77 @@ test "sizeless scene keeps zero size until mount" {
     assert(h::same(h::scene_len_of(text), 2), "sizeless scene parses");
 }
 
+// ---- 控件默认背景（透明 / 与窗体背景色一致） ----
+
+test "text and check default to transparent background" {
+    assert(h::node_style_transparent("text", "default"), "text is transparent");
+    assert(h::node_style_transparent("check", "default"), "check is transparent");
+    assert(!h::node_style_transparent("panel", "default"), "panel keeps the surface background");
+    assert(!h::node_style_transparent("button", "default"), "default button is not transparent");
+    assert(!h::node_style_transparent("button", "primary"), "filled button is not transparent");
+    assert(h::same(h::node_style_background("text", "default"), 0), "text background code is transparent");
+    assert(h::same(h::node_style_background("check", "default"), 0), "check background code is transparent");
+    assert(h::same(h::node_style_background("label", "default"), 1), "label falls back to window background");
+    assert(h::same(h::node_style_background("button", "primary"), 2), "primary button is a filled block");
+}
+
+test "transparent controls resolve to no background, others to the window surface" {
+    assert(h::same(h::node_style_back_color("text", "light", "default"), 0), "text sends no background (transparent)");
+    assert(h::same(h::node_style_back_color("check", "light", "default"), 0), "check sends no background (transparent)");
+    assert(h::same(h::node_style_back_color("text", "dark", "default"), 0), "dark text is transparent too");
+    let surface = h::theme_surface_color("light");
+    assert(!h::same(surface, 0), "light surface resolves");
+    assert(h::same(h::node_style_back_color("label", "light", "default"), surface), "label background equals the window surface");
+    assert(h::same(h::node_style_back_color("panel", "light", "default"), surface), "panel background equals the window surface");
+    let dark_surface = h::theme_surface_color("dark");
+    assert(h::same(h::node_style_back_color("label", "dark", "default"), dark_surface), "dark label follows the dark surface");
+    assert(!h::same(h::node_style_back_color("button", "light", "primary"), 0), "filled button keeps its own background");
+}
+
+test "style summary reports the default background" {
+    let text_summary = h::node_style_summary("text", "light");
+    assert(h::back_is_transparent(text_summary), "text summary reports transparent");
+    let check_summary = h::node_style_summary("check", "light");
+    assert(h::back_is_transparent(check_summary), "check summary reports transparent");
+    let label_summary = h::node_style_summary("label", "light");
+    assert(!h::back_is_transparent(label_summary), "label summary reports a concrete color");
+}
+
+// ---- 窗体属性：底色 / 可调整尺寸 / 点击动作 ----
+
+test "panel back and resizable attributes" {
+    let text = h::fixed_white_scene_text();
+    assert(h::same(h::scene_len_of(text), 5), "fixed white scene parses");
+    assert(h::same(h::node_back_of(text, "main"), 16777215), "panel back is pure white");
+    assert(!h::node_resizable_of(text, "main"), "panel is not resizable");
+    assert(h::same(h::node_back_of(text, "ask"), 0), "label keeps the theme background");
+}
+
+test "button action template attribute" {
+    let text = h::fixed_white_scene_text();
+    let action = h::node_action_of(text, "confirm");
+    assert(h::same_text(action, "你好， {name}！"), "button action template");
+    assert(h::same_text(h::node_action_of(text, "ask"), ""), "nodes without action stay empty");
+}
+
+test "back and resizable attribute errors" {
+    let bad_back = "panel main " + h::q("t") + " back=white {" + h::nl() + "}";
+    let back_message = h::expect_parse_error(bad_back);
+    assert(d::is_parse_error(&back_message), "color name in back is parse error");
+    let bad_resizable = "panel main " + h::q("t") + " resizable=maybe {" + h::nl() + "}";
+    let resizable_message = h::expect_parse_error(bad_resizable);
+    assert(d::is_parse_error(&resizable_message), "bad resizable is parse error");
+}
+
+test "byte find helpers" {
+    let hay = "abc|def";
+    assert(h::same(h::find_in_text(hay, "|"), 3), "byte_find finds the separator");
+    assert(h::same(h::find_in_text(hay, "zz"), -1), "byte_find missing needle");
+    assert(h::same(h::find_in_text_from(hay, "|", 4), -1), "byte_find_in respects the start");
+    assert(h::same(h::find_in_text_from("a{b}c", "}", 0), 3), "byte_find_in finds the closer");
+}
+
+test "theme surface can be overridden" {
+    assert(h::same(h::theme_surface_overridden("light", 16777215), 16777215), "surface override wins");
+    assert(h::same(h::theme_surface_overridden("light", 0), h::theme_surface_color("light")), "zero keeps the theme surface");
+}

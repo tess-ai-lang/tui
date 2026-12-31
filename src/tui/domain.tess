@@ -182,6 +182,9 @@ pub const ATTR_THEME: Int = 14;
 pub const ATTR_STYLE: Int = 15;
 pub const ATTR_FONT: Int = 16;
 pub const ATTR_COLOR: Int = 17;
+pub const ATTR_BACK: Int = 18;
+pub const ATTR_RESIZABLE: Int = 19;
+pub const ATTR_ACTION: Int = 20;
 
 /// 属性名 → 属性代码；未知返回 `ATTR_UNKNOWN`。
 pub fn attr_code(keyword: &String) -> Int {
@@ -237,6 +240,15 @@ pub fn attr_code(keyword: &String) -> Int {
     if (word == "color") {
         return ATTR_COLOR;
     }
+    if (word == "back") {
+        return ATTR_BACK;
+    }
+    if (word == "resizable") {
+        return ATTR_RESIZABLE;
+    }
+    if (word == "action") {
+        return ATTR_ACTION;
+    }
     return ATTR_UNKNOWN;
 }
 
@@ -262,6 +274,9 @@ pub struct UiNode {
     pub var style: String,
     pub var font: Int,
     pub var color: Int,
+    pub var back: Int,
+    pub var resizable: Bool,
+    pub var action: String,
 }
 
 /// 解析后的 UI 场景（有序节点表）。
@@ -290,6 +305,9 @@ pub fn node_new(kind: Int) -> UiNode {
         style: "",
         font: 0,
         color: 0,
+        back: 0,
+        resizable: true,
+        action: "",
     };
     return node;
 }
@@ -446,6 +464,43 @@ pub const DEFAULT_RADIUS: Int = 6;
 pub const DEFAULT_WINDOW_PAD: Int = 16;
 
 // ---- 统一 UI 语法：字符串扫描 ----
+
+/// 在 `text` 中查找单字节子串 `needle` 的起始下标；未找到返回 -1。
+/// （`std::string::byte_find` 的 `&String` 版本包装，便于纯逻辑层复用与单测。）
+pub fn byte_find(text: &String, needle: &String) -> Int {
+    return byte_find_in(text, needle, 0);
+}
+
+/// 同 `byte_find`，但从 `start` 开始查找（越界自动裁剪）。
+pub fn byte_find_in(text: &String, needle: &String, start: Int) -> Int {
+    let source = text.to_string();
+    let target = needle.to_string();
+    let n = source.len();
+    let m = target.len();
+    if (m == 0) {
+        return -1;
+    }
+    var i = start;
+    if (i < 0) {
+        i = 0;
+    }
+    while (i + m <= n) {
+        var k = 0;
+        var matched = true;
+        while (k < m) {
+            if (string::byte_at(source, i + k) != string::byte_at(target, k)) {
+                matched = false;
+                break;
+            }
+            k += 1;
+        }
+        if (matched) {
+            return i;
+        }
+        i += 1;
+    }
+    return -1;
+}
 
 /// 取字符串的字节切片 [start, end)；越界自动裁剪（只做下标钳制，不做编码校验）。
 pub fn byte_slice(text: &String, start: Int, end: Int) -> String {
@@ -875,6 +930,30 @@ pub fn apply_attr(node: UiNode, attr: Int, value: String, line_no: Int) -> Resul
         }
         out.color = packed;
         return ok(out);
+    }
+    if (attr == ATTR_BACK) {
+        let packed = parse_color(&value);
+        if (packed < 0) {
+            return err(Error::new(parse_message(line_no, "back expects #RRGGBB or #RGB")));
+        }
+        out.back = packed;
+        return ok(out);
+    }
+    if (attr == ATTR_ACTION) {
+        out.action = value;
+        return ok(out);
+    }
+    if (attr == ATTR_RESIZABLE) {
+        let parsed = parse_bool(&value);
+        match (parsed) {
+            case some(v) => {
+                out.resizable = v;
+                return ok(out);
+            }
+            case none => {
+                return err(Error::new(parse_message(line_no, "resizable expects true or false")));
+            }
+        }
     }
     if (attr == ATTR_PAD || attr == ATTR_GAP || attr == ATTR_WIDTH || attr == ATTR_HEIGHT) {
         let parsed = value.parse_int();

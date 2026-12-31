@@ -21,6 +21,17 @@ pub struct Entry {
     pub var kind: Int,
     pub var handle: Int,
     pub var depth: Int,
+    /// 点击动作模板（`action="你好， {name}！"`）；空串表示该控件没有点击动作。
+    pub var action: String,
+}
+
+/// 一个待自绘的标签（win32 下 STATIC 背景固定为系统灰，见 `paint_labels`）。
+pub struct PaintLabel {
+    pub var name: String,
+    pub var x: Int,
+    pub var y: Int,
+    pub var text: String,
+    pub var color: Int,
 }
 
 /// 场景句柄表：有序登记（同名控件后注册者覆盖前者查询结果）。
@@ -34,11 +45,18 @@ pub struct Scene {
     pub var style: Int,
     pub var window_width: Int,
     pub var window_height: Int,
+    /// 窗体底色覆盖（`panel back=` 的 COLORREF；0 表示用主题 `surface`）。
+    pub var root_surface: Int,
+    /// 需要在窗体 DC 上自绘的标签（win32 后端；GTK 的 GtkLabel 自带透明绘制，不登记）。
+    pub var paint_labels: [PaintLabel],
+    /// 布局算出的四边统一边距（第一趟量包围盒 → 第二趟按它摆放）。
+    pub var margin: Int,
 }
 
 /// 空场景。
 pub fn scene_new() -> Scene {
     let empty: [Entry] = [];
+    let empty_labels: [PaintLabel] = [];
     let scene = Scene {
         entries: empty,
         root: 0,
@@ -48,7 +66,10 @@ pub fn scene_new() -> Scene {
         theme: "light",
         style: 1,
         window_width: 0,
-        window_height: 0
+        window_height: 0,
+        root_surface: 0,
+        paint_labels: empty_labels,
+        margin: 0
     };
     return scene;
 }
@@ -58,9 +79,35 @@ fn register(scene: &var Scene, name: String, kind: Int, handle: Int, depth: Int)
         name: name,
         kind: kind,
         handle: handle,
-        depth: depth
+        depth: depth,
+        action: ""
     };
     scene.entries.push(entry);
+    return;
+}
+
+/// 给最后登记的控件补写点击动作模板（`action=` 属性只在控件创建后才知道）。
+fn attach_action(scene: &var Scene, name: String, action: String) -> Unit {
+    let size = scene.entries.len();
+    var out: [Entry] = [];
+    var i = 0;
+    while (i < size) {
+        let current = scene.entries[i];
+        if (i == size - 1 && current.name == name) {
+            let updated = Entry {
+                name: current.name,
+                kind: current.kind,
+                handle: current.handle,
+                depth: current.depth,
+                action: action
+            };
+            out.push(updated);
+        } else {
+            out.push(current);
+        }
+        i += 1;
+    }
+    scene.entries = out;
     return;
 }
 
@@ -113,6 +160,17 @@ pub fn scene_window_width(scene: &Scene) -> Int {
 /// 挂载窗体实际使用的高度（未写尺寸时为主题默认值）。
 pub fn scene_window_height(scene: &Scene) -> Int {
     return scene.window_height;
+}
+
+/// 布局算出的**四边统一边距**（上下左右留白相同；0 表示未挂载或未算）。
+pub fn scene_margin(scene: &Scene) -> Int {
+    return scene.margin;
+}
+
+/// 四边统一边距的纯计算入口（供测试：给定内容宽高与客户区，返回同值边距）。
+pub fn uniform_margin_of(content_w: Int, content_h: Int, area_w: Int, area_h: Int) -> Int {
+    let bounds: [Int] = [0, 0, content_w, content_h];
+    return uniform_margin(bounds, area_w, area_h, 0);
 }
 
 /// 按创建顺序列出全部控件名。
@@ -169,6 +227,11 @@ fn node_style_code(node: &d::UiNode) -> Int {
 }
 
 /// 把主题令牌的字体/配色/尺寸下发到后端控件（节点显式属性优先）。
+///
+/// 背景遵循标准样式语义（`theme::node_style_back_color`）：文本 / 选框类控件默认
+/// **透明**（`back_color = 0` 表示后端不下发背景），无法透明的后端与控件（如 Win32
+/// 的 STATIC / BUTTON / EDIT）则由 `widget_set_colors` 内部回退为**窗体背景色**
+/// （主题 `surface` 令牌），从而始终与窗体底色一致。
 fn apply_theme(node: &d::UiNode, handle: Int, theme: &th::Theme) -> Unit {
     let code = node_style_code(node);
     let style = th::node_style(node.kind, theme, code);
@@ -180,8 +243,12 @@ fn apply_theme(node: &d::UiNode, handle: Int, theme: &th::Theme) -> Unit {
     if (node.color > 0) {
         text_color = node.color;
     }
+    var background = th::node_style_back_color(node.kind, theme, code);
+    if (node.back > 0) {
+        background = node.back;
+    }
     backend::widget_set_font(handle, font, style.bold);
-    backend::widget_set_colors(handle, text_color, style.back_color);
+    backend::widget_set_colors(handle, text_color, background);
     return;
 }
 
@@ -334,12 +401,18 @@ fn create_window_for(root: d::UiNode, theme: &th::Theme) -> Result<Int, Error> {
         backend::window_set_title(handle, title);
         backend::free_mem(title);
     }
-    // 窗体背景用主题的 surface 令牌，字号用主题 font_size。
-    backend::window_set_theme(handle, theme.surface, theme.font_size);
+    // 窗体背景用主题的 surface 令牌（`panel back=` 显式指定时以它为准），字号用 font_size。
+    var surface = theme.surface;
+    if (root.back > 0) {
+        surface = root.back;
+    }
+    backend::window_set_theme(handle, surface, theme.font_size);
     let width = pick_size(root.width, theme.window_width);
     let height = pick_size(root.height, theme.window_height);
     backend::window_set_default_size(handle, width, height);
     backend::window_center(handle);
+    // 窗体是否可调整大小（`panel resizable=false` 时固定尺寸、不可最大化）。
+    backend::window_set_resizable(handle, root.resizable);
     return ok(handle);
 }
 
@@ -382,6 +455,7 @@ pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
                     out.theme = theme.name;
                     out.window_width = pick_size(root.width, theme.window_width);
                     out.window_height = pick_size(root.height, theme.window_height);
+                    out.root_surface = root.back;
                     register(&var out, root.name, d::NODE_PANEL, handle, 0);
                     root_info.push(root);
                 }
@@ -394,7 +468,12 @@ pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
     if (out.root == 0) {
         return err(Error::new(d::platform_message("create_window", 0)));
     }
-    let active_theme = th::theme_by_name(&out.theme);
+    var active_theme = th::theme_by_name(&out.theme);
+    // 根 `panel` 显式写了 `back=` 时，窗体底色被覆盖，子控件里「与窗体一致」的背景
+    // （label / input / check 等的回退底色）随之改变。
+    if (out.root_surface > 0) {
+        active_theme = th::theme_with_surface(active_theme, out.root_surface);
+    }
     // 深度栈决定每个节点的父容器。
     var stack: [Int] = [];
     stack.push(out.root);
@@ -427,6 +506,10 @@ pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
                         } else {
                             register(&var out, current.name, current.kind, handle, current.depth);
                         }
+                        // 点击动作模板（`action="你好， {name}！"`）登记到句柄表，供事件循环消费。
+                        if (current.action.len() > 0) {
+                            attach_action(&var out, current.name, current.action);
+                        }
                     }
                 }
             }
@@ -438,8 +521,38 @@ pub fn mount(scene_nodes: &d::UiScene) -> Result<Scene, Error> {
     }
     // 排布：win32 后端不自动布局，需按节点次序与尺寸请求显式给出坐标（gtk 后端
     // 的 `widget_place` 是空实现，由 GTK 盒子自行排布）。
-    layout_pass(scene_nodes, &out);
+    layout_all(scene_nodes, &var out);
     return ok(out);
+}
+
+/// 记录一个待自绘的标签（win32 后端用；GTK 的 GtkLabel 自带透明绘制）。
+fn collect_label(scene: &var Scene, node: &d::UiNode, x: Int, y: Int) -> Unit {
+    var color = node.color;
+    scene.paint_labels.push(PaintLabel {
+        name: node.name,
+        x: x,
+        y: y,
+        text: node.text,
+        color: color,
+    });
+    return;
+}
+
+/// 在窗体客户区自绘全部标签（win32 后端）。
+///
+/// Win32 的 STATIC 控件只会用 `WM_CTLCOLORSTATIC` 返回的系统刷（灰）擦自己的底，
+/// `WM_SETBKCOLOR` 对它无效；Tess 不能注册窗口过程去回答这条消息。因此标准样式下
+/// 「与窗体底色一致」的标签不交给 STATIC 绘制，而是由这里在窗体 DC 上按布局坐标
+/// 直接画（`backend::window_draw_text`）。GTK 后端此函数为空实现（label 自带透明绘制）。
+fn paint_labels(scene: &Scene) -> Unit {
+    let root = scene.root;
+    if (root == 0) {
+        return;
+    }
+    for (item in scene.paint_labels) {
+        backend::window_draw_text(root, item.x, item.y, item.text, item.color);
+    }
+    return;
 }
 
 /// 纵向布局常量：容器首行 y、左右外边距、行间距下限、控件默认尺寸。
@@ -464,23 +577,133 @@ fn layout_default_height(theme: &th::Theme) -> Int {
     return theme.control_height;
 }
 
+/// 内容包围盒：`[0]` 左 / `[1]` 上 / `[2]` 右 / `[3]` 下（相对窗口客户区左上角）。
+/// 第一趟 `layout_pass` 只累加它、不做摆放，得到整块场景内容的外接矩形。
+fn bounds_grow(bounds: [Int], x: Int, y: Int, width: Int, height: Int) -> [Int] {
+    let empty = bounds.len() == 0;
+    var out: [Int] = [];
+    var i = 0;
+    while (i < 4) {
+        var value = at_or(bounds, i, 0);
+        if (i == 0 && (empty || x < value)) {
+            value = x;
+        }
+        if (i == 1 && (empty || y < value)) {
+            value = y;
+        }
+        if (i == 2 && (empty || x + width > value)) {
+            value = x + width;
+        }
+        if (i == 3 && (empty || y + height > value)) {
+            value = y + height;
+        }
+        out.push(value);
+        i += 1;
+    }
+    return out;
+}
+
+/// 取数组第 `index` 项（越界或数组为空时返回 `fallback`）。
+fn at_or(items: [Int], index: Int, fallback: Int) -> Int {
+    if (index < 0) {
+        return fallback;
+    }
+    var value = fallback;
+    match (items.get(index)) {
+        case some(v) => {
+            value = v;
+        }
+        case none => {
+            value = fallback;
+        }
+    }
+    return value;
+}
+
+/// 四边统一边距：把整块内容放进 `area_w` × `area_h` 的客户区时，上下左右留白相同。
+///
+/// `bounds` 是内容包围盒 [left, top, right, bottom]，`pad` 是外层容器的内边距。
+/// 取法：先按轴分别算出可用留白 `horizontal = (area_w - content_w) / 2`、
+/// `vertical = (area_h - content_h) / 2`，**取两者的较小值**作为四边统一留白
+/// `m = min(horizontal, vertical)`；
+/// 内容超出客户区（可用留白为负）时收敛为 0（不留负留白）；
+/// `pad` 作为该层容器的内边距上限（
+/// 写了 `pad` 的容器以它为基准，四边留白不超过 `pad`）。
+fn uniform_margin(bounds: [Int], area_w: Int, area_h: Int, pad: Int) -> Int {
+    let left = at_or(bounds, 0, 0);
+    let top = at_or(bounds, 1, 0);
+    let right = at_or(bounds, 2, 0);
+    let bottom = at_or(bounds, 3, 0);
+    let content_w = right - left;
+    let content_h = bottom - top;
+    var horizontal = 0;
+    if (area_w > content_w) {
+        horizontal = (area_w - content_w) / 2;
+    }
+    var vertical = 0;
+    if (area_h > content_h) {
+        vertical = (area_h - content_h) / 2;
+    }
+    var margin = horizontal;
+    if (vertical < margin) {
+        margin = vertical;
+    }
+    if (margin < 0) {
+        margin = 0;
+    }
+    if (pad > 0 && margin > pad) {
+        margin = pad;
+    }
+    return margin;
+}
+
+/// 窗体客户区宽度（`panel` 显式尺寸优先，否则用当前主题的默认尺寸）。
+fn layout_area_width(window_width: Int, theme: &th::Theme) -> Int {
+    if (window_width > 0) {
+        return window_width;
+    }
+    return theme.window_width;
+}
+
+/// 窗体客户区高度（口径同 `layout_area_width`）。
+fn layout_area_height(window_height: Int, theme: &th::Theme) -> Int {
+    if (window_height > 0) {
+        return window_height;
+    }
+    return theme.window_height;
+}
+
 /// 按节点次序把控件自上而下排入所属容器（每层容器各自维护一个 y 光标）。
 ///
 /// 状态数组按「层级索引 = 节点 depth」组织：索引 0 是顶层 `panel` 的层。节点的
 /// `pad` 作为该层的外边距、容器 `gap` 作为该层的行间距；`width` / `height` 为 0 时
 /// 取主题的节点默认尺寸（`theme::node_style`）。`col` 纵向排布（同一层 y 累加），
 /// `row` 横向排布（同一层 x 累加）。
+///
+/// 两趟：
+/// 1. 第一趟（`phase = 0`）只量内容包围盒，据此算出**四边相同的统一边距**
+///    （`uniform_margin`）；
+/// 2. 第二趟（`phase = 1`）以该边距为内容起点重排并真正 `widget_place` 下发坐标。
+///
+/// `phase = 0` 时 `margin` 不生效（该趟只测量），`bounds` 为累加的包围盒。
 /// 状态以「值传递 + 返回新数组」更新（0.6.25 不支持数组下标赋值与 `&var` 深传回写）。
-fn layout_pass(scene_nodes: &d::UiScene, scene: &Scene) -> Unit {
+fn layout_pass(scene_nodes: &d::UiScene, scene: &var Scene, phase: Int, margin: Int) -> Unit {
     let theme = th::theme_by_name(&scene.theme);
     let total = d::scene_len(scene_nodes);
     // 每层容器的排布状态：y 光标 / x 光标 / 行间距。
     var ys: [Int] = [];
     var xs: [Int] = [];
     var gaps: [Int] = [];
-    ys.push(layout_top(&theme));
-    xs.push(layout_margin(&theme));
-    gaps.push(layout_min_gap(&theme));
+    if (phase == 0) {
+        ys.push(layout_top(&theme));
+        xs.push(layout_margin(&theme));
+        gaps.push(layout_min_gap(&theme));
+    } else {
+        ys.push(margin);
+        xs.push(margin);
+        gaps.push(layout_min_gap(&theme));
+    }
+    var bounds: [Int] = [];
     var i = 1;
     while (i < total) {
         let node = d::scene_node(scene_nodes, i);
@@ -503,33 +726,9 @@ fn layout_pass(scene_nodes: &d::UiScene, scene: &Scene) -> Unit {
                     xs.push(layout_margin(&theme));
                     gaps.push(layout_min_gap(&theme));
                 }
-                var y = layout_top(&theme);
-                var x = layout_margin(&theme);
-                var gap = layout_min_gap(&theme);
-                match (ys.get(level)) {
-                    case some(top) => {
-                        y = top;
-                    }
-                    case none => {
-                        y = layout_top(&theme);
-                    }
-                }
-                match (xs.get(level)) {
-                    case some(left) => {
-                        x = left;
-                    }
-                    case none => {
-                        x = layout_margin(&theme);
-                    }
-                }
-                match (gaps.get(level)) {
-                    case some(value) => {
-                        gap = value;
-                    }
-                    case none => {
-                        gap = layout_min_gap(&theme);
-                    }
-                }
+                var y = at_or(ys, level, layout_top(&theme));
+                var x = at_or(xs, level, layout_margin(&theme));
+                let gap = at_or(gaps, level, layout_min_gap(&theme));
                 let handle = handle_of_quiet(scene, current.name);
                 let code = node_style_code(&current);
                 let style = th::node_style(current.kind, &theme, code);
@@ -551,24 +750,41 @@ fn layout_pass(scene_nodes: &d::UiScene, scene: &Scene) -> Unit {
                 // `create_window_for` 的 `window_set_default_size` + `window_center`
                 // 决定。若对根句柄调用 `widget_place`（MoveWindow），窗体就会被缩成
                 // 控件默认尺寸 120x30。
-                if (handle != 0 && handle != scene.root) {
-                    backend::widget_place(handle, x, y, width, height);
-                }
-                // 推进该层的光标：col 纵向累加 y，row 横向累加 x。
-                if (current.kind == d::NODE_ROW) {
-                    xs = replaced(xs, level, x + width + gap);
-                    // 子层与父层同一行。
-                    ys = replaced(ys, level, y);
+                if (phase == 0) {
+                    bounds = bounds_grow(bounds, x, y, width, height);
                 } else {
-                    ys = replaced(ys, level, y + height + gap);
-                    xs = replaced(xs, level, x);
+                    if (handle != 0 && handle != scene.root) {
+                        backend::widget_place(handle, x, y, width, height);
+                    }
+                    // 标签在 win32 上由封装层自绘（STATIC 的背景固定为系统灰，见 paint_labels）。
+                    if (current.kind == d::NODE_LABEL) {
+                        collect_label(scene, &current, x, y);
+                    }
+                }
+                // 容器（col / row）本身不占位：它的子节点在它的 `pad` 内排布，父层光标
+                // 只按「该容器最终的纵向/横向占用」推进（win32 后端没有盒子控件，容器
+                // 句柄就是父窗体，不能对它们调用 widget_place）。
+                let is_container = current.kind == d::NODE_COL || current.kind == d::NODE_ROW;
+                if (!is_container) {
+                    // 推进该层的光标：整个容器或单个控件都按同一水平行游标推进。
+                    if (current.kind == d::NODE_ROW) {
+                        xs = replaced(xs, level, x + width + gap);
+                        // 子层与父层同一行。
+                        ys = replaced(ys, level, y);
+                    } else {
+                        ys = replaced(ys, level, y + height + gap);
+                        xs = replaced(xs, level, x);
+                    }
                 }
                 // 为容器自身建立子层状态（容器 `pad` 优先于主题默认值）。
                 var child_x = x;
-                if (current.kind == d::NODE_COL || current.kind == d::NODE_ROW) {
+                if (is_container) {
                     child_x = x + current.pad;
                 }
-                let child_y = y + height + gap;
+                var child_y = y + height + gap;
+                if (is_container) {
+                    child_y = y + current.pad;
+                }
                 ys.push(child_y);
                 xs.push(child_x);
                 var child_gap = current.gap;
@@ -583,6 +799,20 @@ fn layout_pass(scene_nodes: &d::UiScene, scene: &Scene) -> Unit {
         }
         i += 1;
     }
+    if (phase == 0) {
+        let area_w = layout_area_width(scene.window_width, &theme);
+        let area_h = layout_area_height(scene.window_height, &theme);
+        let top_pad = layout_margin(&theme);
+        scene.margin = uniform_margin(bounds, area_w, area_h, top_pad);
+    }
+    return;
+}
+
+/// 两趟布局的总入口：先量内容包围盒，再按统一边距摆放。
+fn layout_all(scene_nodes: &d::UiScene, scene: &var Scene) -> Unit {
+    layout_pass(scene_nodes, scene, 0, 0);
+    let margin = scene.margin;
+    layout_pass(scene_nodes, scene, 1, margin);
     return;
 }
 
@@ -602,16 +832,14 @@ fn replaced(items: [Int], level: Int, value: Int) -> [Int] {
 }
 
 /// 按名字取句柄，未登记时返回 0（布局用，不报错）。
-fn handle_of_quiet(scene: &Scene, name: String) -> Int {
-    let found = find(scene, &name);
-    match (found) {
-        case some(entry) => {
-            return entry.handle;
-        }
-        case none => {
-            return 0;
+fn handle_of_quiet(scene: &var Scene, name: String) -> Int {
+    var handle = 0;
+    for (entry in scene.entries) {
+        if (entry.name == name) {
+            handle = entry.handle;
         }
     }
+    return handle;
 }
 
 /// 场景挂载后显示全部控件。
@@ -621,7 +849,28 @@ pub fn show(scene: &Scene) -> Result<Unit, Error> {
         return err(Error::new(d::closed_message("scene root")));
     }
     backend::widget_show_all(root);
+    // win32：标签由窗体 DC 自绘（STATIC 的背景是系统灰，见 paint_labels），
+    // 因此把 STATIC 控件自己隐藏起来，避免它盖住自绘的文字。
+    // GTK 的 GtkLabel 自带透明绘制，照常显示，不做处理。
+    if (backend::backend_tag() == "win32") {
+        hide_labels(scene);
+        paint_labels(scene);
+    }
     return ok(());
+}
+
+/// 隐藏全部标签控件（win32 的 STATIC 会画系统灰底，改由体绘制代替）。
+fn hide_labels(scene: &Scene) -> Unit {
+    for (item in scene.paint_labels) {
+        let found = find(scene, &item.name);
+        match (found) {
+            case some(entry) => {
+                backend::widget_hide(entry.handle);
+            }
+            case none => {}
+        }
+    }
+    return;
 }
 
 /// 场景挂载后隐藏全部控件。
@@ -783,6 +1032,10 @@ pub fn click(scene: &Scene, name: &String) -> Result<Unit, Error> {
 /// 返回 0（正常退出：窗体已关闭）。gtk 后端用 `gtk_main_iteration_do` 轮询，win32
 /// 后端用 `PeekMessage` 泵；两端都以「根窗体是否仍存在」为退出条件，因此关闭窗口
 /// 即结束循环，无需回调。
+///
+/// 事件循环同时消费点击动作（`button ... action="你好， {name}！"`）：每泵一轮消息就
+/// 询问后端「刚才有按钮被点击吗」，若有且该按钮登记了动作模板，就把模板里的 `{控件名}`
+/// 换成对应控件的当前文本，弹出模态消息框（`message_dialog`）。
 pub fn run_until_closed(scene: &Scene) -> Result<Unit, Error> {
     let root = scene.root;
     if (root == 0) {
@@ -796,8 +1049,108 @@ pub fn run_until_closed(scene: &Scene) -> Result<Unit, Error> {
             continue;
         }
         backend::pump_once();
+        dispatch_click(scene, root);
     }
     return ok(());
+}
+
+/// 处理一次点击：取走后端登记的点击控件句柄，展开其动作模板并弹窗。
+fn dispatch_click(scene: &Scene, root: Int) -> Unit {
+    let control = backend::take_click(root);
+    if (control == 0) {
+        return;
+    }
+    let entry = entry_of_handle(scene, control);
+    match (entry) {
+        case some(row) => {
+            if (row.action.len() == 0) {
+                return;
+            }
+            let text = expand_action(scene, row.action);
+            show_message(root, text);
+        }
+        case none => {
+            return;
+        }
+    }
+    return;
+}
+
+/// 按控件句柄找登记项。
+fn entry_of_handle(scene: &Scene, handle: Int) -> Entry? {
+    var found: Entry? = none;
+    for (entry in scene.entries) {
+        if (entry.handle == handle) {
+            found = some(entry);
+        }
+    }
+    return found;
+}
+
+/// 展开动作模板：`{控件名}` 换成该控件的当前文本，其余原样保留。
+///
+/// 模板解析（找出占位符、拼接结果）在纯逻辑层 `domain::expand_template` 完成；
+/// 这里只提供「按控件名取当前文本」的回调。回调用 `fn(Int, String) -> String`
+/// 的 `Int` 传 `Scene` 句柄——Tess 不支持闭包捕获 `&Scene`，因此通过 `scene_ref`
+/// 的句柄查找（见下）实现。为保持简单，直接在本地按 `domain::next_placeholder` 展开。
+fn expand_action(scene: &Scene, template: String) -> String {
+    let source = template.to_string();
+    let open_mark = "{";
+    let close_mark = "}";
+    var out = "";
+    var cursor = 0;
+    var scanning = true;
+    while (scanning) {
+        let open = d::byte_find_in(&source, &open_mark, cursor);
+        if (open < 0) {
+            out = out + d::byte_slice(&source, cursor, source.len());
+            scanning = false;
+        } else {
+            let close = d::byte_find_in(&source, &close_mark, open + 1);
+            if (close < 0) {
+                out = out + d::byte_slice(&source, open, source.len());
+                scanning = false;
+            } else {
+                out = out + d::byte_slice(&source, cursor, open);
+                let name = d::byte_slice(&source, open + 1, close);
+                out = out + control_text(scene, name);
+                cursor = close + 1;
+            }
+        }
+    }
+    return out;
+}
+
+/// 取控件当前文本（取不到时返回空串）。
+fn control_text(scene: &Scene, name: String) -> String {
+    let found = find(scene, &name);
+    match (found) {
+        case some(entry) => {
+            let read = read_control_text(entry);
+            match (read) {
+                case ok(value) => {
+                    return value;
+                }
+                case err(fault) => {
+                    return "";
+                }
+            }
+        }
+        case none => {
+            return "";
+        }
+    }
+}
+
+/// 弹出一条模态消息（win32：MessageBoxW；gtk：gtk_message_dialog_new + gtk_dialog_run）。
+fn show_message(window: Int, text: String) -> Unit {
+    let buffer = backend::text_buffer(text);
+    if (buffer == 0) {
+        return;
+    }
+    backend::message_dialog(window, 0, 1, 1, buffer);
+    backend::free_mem(buffer);
+    return;
 }
 
 /// 根窗体当前是否仍存在。

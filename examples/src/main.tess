@@ -1,30 +1,35 @@
 // Tess.Tui 示例程序（独立 L2 插件宿主，纯 GUI 程序）
 //
-// 双击 dist/tess_tui_examples.exe（无参数）即显示示例窗体：标签 / 输入框 / 复选框 /
-// 按钮，关闭窗体即退出。程序没有任何命令行子命令，也不使用控制台；Windows 构建产物
-// 的 PE 子系统被改写为 GUI（`examples/build.ps1`），因此双击时不弹出控制台窗口。
+// 双击 dist/tess_tui_examples.exe（无参数）即显示示例窗体：三行元素（标签 / 输入框 /
+// 【确认】按钮），关闭窗体即退出。程序没有任何命令行子命令，也不使用控制台；Windows
+// 构建产物的 PE 子系统被改写为 GUI（`examples/build.ps1`），因此双击时不弹出控制台窗口。
 //
-// 注意示例 `panel` **没有写尺寸**：窗体默认尺寸来自 Tess.Tui 的标准美化主题
-// （light 主题 900x600 逻辑像素，居中显示），节点未显式指定的间距/字号/配色也一律
-// 套用主题令牌，因此写一段最简场景就能得到像样的界面。
+// 示例场景的窗体约定（都在场景文本里声明，零硬编码）：
+// - `480x180`：显式尺寸（不写则用主题默认 900x600）；窗体创建后居中显示；
+// - `resizable=false`：固定尺寸，不可调整大小、不可最大化；
+// - `back=#FFFFFF`：窗体（面板）背景为纯白；
+// - 第一行 `label` 纯白底显示「请输入你的名字：」，第二行 `input`（系统灰色边框），
+//   第三行 `button`【确认】；
+// - 按钮的 `action="你好， {name}！"` 是点击动作模板：`{name}` 取同名输入框的当前文本，
+//   点击后弹出模态消息框。
 //
 // 开发期也可 `tessc run src/main.tess` 直接运行（带终端便于观察错误）。
 
 import plugin::tess_tui;
 
-/// 统一 UI 语法示例：面板（窗体）+ 纵向容器 + 四类控件。
+/// 字符串字面量加引号。
 fn q(text: String) -> String {
     return "\"" + text + "\"";
 }
 
+/// 换行。
 fn nl() -> String {
     return "\n";
 }
 
 /// 示例场景文本（与 `examples/README.md` 中的说明一致）。
-/// `panel` 不写尺寸 → 用主题默认窗体尺寸；`theme=light` 可省略（默认即 light）。
 fn demo_scene() -> String {
-    return "panel main " + q("Tess.Tui 示例") + " {" + nl() + "  col body pad=16 gap=12 {" + nl() + "    label title " + q("请输入姓名") + " style=title" + nl() + "    label hint " + q("标准主题：浅色 · 14px · 控件高 30") + " style=muted" + nl() + "    input name placeholder=" + q("Your name") + nl() + "    check agree " + q("同意") + " checked=true" + nl() + "    row actions gap=8 {" + nl() + "      button submit " + q("确定") + " style=primary" + nl() + "      button cancel " + q("取消") + nl() + "    }" + nl() + "  }" + nl() + "}";
+    return "panel main " + q("Tess.Tui 示例") + " 480x200 back=#FFFFFF resizable=false {" + nl() + "  col body pad=16 gap=12 {" + nl() + "    label ask " + q("请输入你的名字：") + nl() + "    input name width=432 height=32" + nl() + "    button confirm " + q("确认") + " action=" + q("你好， {name}！") + " width=120 height=32" + nl() + "  }" + nl() + "}";
 }
 
 /// 主流程：初始化后端 → 挂载场景为真实窗体 → 事件循环运行到窗体被关闭。

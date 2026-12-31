@@ -39,7 +39,8 @@ panel main "示例" 480x320 {
 - 位置参数（`position` 从 0 开始）：0 → `name`，1 → `text`，2 → `WxH` 尺寸。
 - 属性：`id`（保留，暂不支持）、`text`、`name`、`placeholder`、`value`、`checked`、
   `pad`、`gap`、`width`、`height`、`visible`、`enabled`、`align`，
-  以及美化样式相关的 `theme`、`style`、`font`、`color`（见下节）。
+  以及美化样式相关的 `theme`、`style`、`font`、`color`、`back`（见下节）；
+  窗体级的 `resizable`（固定尺寸）与控件级的 `action`（点击动作模板）。
 - 字符串字面量支持 `\"`、`\\`、`\n`、`\t` 转义；`#` 开头的整行为注释。
 - 顶层必须以一个 `panel` 开始（`scene_structure_ok` 会校验）。
 
@@ -78,6 +79,21 @@ panel main "示例" 480x320 {
 **`panel` 不写尺寸时，窗体用主题的默认尺寸 `900x600`（逻辑像素）并居中显示**。
 `panel ... 960x640` 之类的显式尺寸仍然优先；`theme=dark` 也带同样的默认尺寸。
 
+### 四边相同的内容边距（win32 布局）
+
+win32 后端的布局是**两趟**（`view::layout_pass`）：
+
+1. **量**——先只算坐标不摆放，得到整块内容的包围盒（`layout_pass(..., phase = 0, ...)`）；
+2. **摆**——按**四边统一边距**重排并 `widget_place` 下发（`phase = 1`，起点即该边距）。
+
+统一边距由 `view::uniform_margin` 给出：`m = min((客户区宽 - 内容宽) / 2, (客户区高 - 内容高) / 2)`，
+并受该层容器 `pad`（缺省 `window_pad`）封顶；内容超出客户区时收敛为 `0`。
+因此**内容区距窗体客户区上、下、左、右的留白数值相同**（`view::scene_margin()` 可查询挂载结果）。
+例：`480x200` 窗体里的「三行元素」内容 `432x110`：横向 `(480-432)/2 = 24`、纵向
+`(200-110)/2 = 45` → 取 `24`，受 `col body pad=16` 封顶 → 四边各 `16`。
+
+gtk 后端由 `GtkBox` 自行排布（`widget_place` 为空实现），不受本规则影响。
+
 ```text
 panel main "示例" {        # 不写尺寸 → 900x600，light 主题
   col body pad=16 gap=12 {
@@ -87,6 +103,22 @@ panel main "示例" {        # 不写尺寸 → 900x600，light 主题
   }
 }
 ```
+
+### 窗体：纯白底 / 固定尺寸 / 点击动作
+
+```text
+panel main "示例" 480x200 back=#FFFFFF resizable=false {
+  col body pad=16 gap=12 {
+    label ask "请输入你的名字："
+    input name width=432 height=32
+    button confirm "确认" action="你好， {name}！"
+  }
+}
+```
+
+`back=#FFFFFF` 把窗体底色换成纯白（`surface` 令牌一并替换，标签底色随之变白）；
+`resizable=false` 固定尺寸、去掉最大化；`action=` 是点击动作模板（`{控件名}` 取该控件
+当前文本），点击【确认】后弹出「你好， {输入框内容}！」。
 
 ### 受控样式名（`style=`）
 
@@ -100,6 +132,38 @@ panel main "示例" {        # 不写尺寸 → 900x600，light 主题
 
 样式名是**有限集合**：未知样式 / 未知主题 / 非法颜色一律 `parse error`（不猜、不静默忽略）。
 
+### 控件默认背景（透明 → 窗体背景色）
+
+标准样式下**文本类控件（`text`）与选框控件（`check`）默认背景透明**：不写任何属性时
+它们就叠在窗体底色上，不会出现白色/灰色的色块。语义由 `theme::node_style_background`
+（`0` 透明 / `1` 与窗体一致 / `2` 填充）表述，实际下发的 COLORREF 由
+`theme::node_style_back_color` 结合主题解析：
+
+| 节点 | 默认背景 | 说明 |
+| --- | --- | --- |
+| `text` | **透明** | 后端不支持透明时回退窗体背景色 |
+| `check` | **透明** | 同上 |
+| `panel` | 与窗体一致（`surface`） | 窗体客户区底色 |
+| `label` / `col` / `row` / `space` / `input` | 与窗体一致（`surface`） | 不透明，取窗体底色 |
+| `button`（`default`） | 控件原生外观 | 不覆盖背景 |
+| `button`（`primary` / `danger`） | 实心强调色块 | 填充 `accent` / `danger` |
+
+双后端落地差异（**无法透明就与窗体背景色一致**）：
+
+- **gtk**：标签与复选框本身透明绘制，`widget_set_colors` 收到 `background = 0` 时**不下发**
+  任何背景，控件自然透出窗体底色；
+- **win32**：标准控件无法真正透明，`widget_set_colors` 在收到 `background = 0` 时把
+  STATIC（`label` / `space`）与 EDIT（`input` / `text`）的背景刷成**窗体背景色**
+  （`widget_set_colors` → `window_background`：从控件向上找到顶层窗体，取其
+  `WM_GETBKCOLOR`，未设时回退主题 `light` 的 `surface`）；BUTTON（`button` / `check`）
+  由系统主题绘制，`WM_SETBKCOLOR` 不生效，保持控件原生外观；
+- win32 窗体客户区画刷在窗口类注册时由 `surface_brush()` 固定为主题 `surface`，因此
+  「窗体背景色」与控件回退的底色同源；`panel theme=dark` 时窗体画刷仍为 `light` 的
+  `surface`（窗口类已注册，无法更换），该主题差异作为已知限制。
+
+`node_style_name(kind, theme)` 的摘要末尾会给出 `back=` 取值：`transparent`（透明）或
+`#RRGGBB`（实际下发的背景色）。
+
 ### 新增的样式属性
 
 | 属性 | 取值 | 说明 |
@@ -108,23 +172,63 @@ panel main "示例" {        # 不写尺寸 → 900x600，light 主题
 | `style=` | `default` \| `title` \| `muted` \| `primary` \| `danger` | 受控样式名（见上表） |
 | `font=` | `>= 0` 的整数 | 字号覆盖，0 表示用主题默认 |
 | `color=` | `#RRGGBB` 或 `#RGB` | 文字色覆盖（只接十六进制，颜色名如 `red` 报 `parse error`） |
+| `back=` | `#RRGGBB` 或 `#RGB` | 背景色覆盖；`panel back=#FFFFFF` 即**纯白窗体**（`surface` 令牌随之替换，`label` 等「与窗体一致」的底色一起变白） |
+| `resizable=` | `true` \| `false` | 仅 `panel`；`false` = **固定尺寸**（去掉 `WS_THICKFRAME`/`WS_MAXIMIZEBOX`，系统菜单移除「最大化」「大小」），默认 `true` |
+| `action=` | 任意文本（支持 `{控件名}` 占位） | 点击该控件时弹出模态消息；`{控件名}` 展开为该控件的当前文本 |
 
 节点显式属性优先于主题：例如 `label title "标题" style=title font=20 color=#1E90FF`。
+
+`action=` 是**点击动作模板**：事件循环（`scene_run` / `view::run_until_closed`）每泵一轮消息就
+询问后端「刚才有按钮被点击吗」，取到后把模板里的 `{控件名}` 换成对应控件的当前文本，再弹出
+模态消息框（win32 `MessageBoxW`、gtk `gtk_message_dialog_new`）。例：
+
+```text
+panel main "示例" 480x200 back=#FFFFFF resizable=false {
+  col body pad=16 gap=12 {
+    label ask "请输入你的名字："
+    input name width=432 height=32
+    button confirm "确认" action="你好， {name}！"
+  }
+}
+```
+
+在输入框里填 `小明` 后点【确认】，弹出「你好， 小明！」。
 
 ### 双后端如何落地
 
 - **win32**：`CreateFontW` + `WM_SETFONT` 设字号（中文用 Microsoft YaHei，粗体 `weight=700`），
-  `WM_SETTEXTCOLOR` / `WM_SETBKCOLOR` 设前景/背景色，`window_center` 用 `GetSystemMetrics`
-  与 `GetWindowRect` 把窗体居中；
+  `WM_SETTEXTCOLOR` / `WM_SETBKCOLOR` 设前景/背景色（`background = 0` 的透明控件回退为
+  窗体背景色，见上节），窗口类画刷用 `surface` 令牌的实心刷，`window_center` 用
+  `GetSystemMetrics` 与 `GetWindowRect` 把窗体居中；
 - **gtk**：`pango_font_description_from_string` + `gtk_widget_override_font` 设字号，
   `gtk_widget_override_color` / `gtk_widget_override_background_color` 设配色，
   `gtk_window_set_position(1)` 居中；
 - 两端新增的公开函数签名完全一致：`window_set_theme`、`window_center`、`widget_set_font`、
-  `widget_set_colors`，因此 `build.ps1 -Platform posix` 可同源码编译。
+  `widget_set_colors`、`window_set_resizable`、`window_draw_text`、`take_click`，因此
+  `build.ps1 -Platform posix` 可同源码编译。
 
-已知限制：Win32 后端无法在窗口类注册后替换窗体客户区画刷（无进程级全局状态可存主题色），
-窗体底色仍为系统色、配色由每个控件的 `widget_set_colors` 下发；字体句柄交由系统在进程
-退出时回收；**DPI 感知未处理**，`900x600` 等尺寸按物理像素直接使用。
+### 窗体底色、固定尺寸与标签绘制（win32 落地细节）
+
+- **窗体底色**：`window_set_theme` 除了把主题 `surface` 记到窗体对象上供子控件回退，
+  还用 `SetClassLongPtrW(GCLP_HBRBACKGROUND)` 把窗口类画刷替换为该颜色的实心刷，因此
+  `panel back=#FFFFFF` 的窗体客户区就是纯白；
+- **固定尺寸**：`window_set_resizable(false)` 去掉 `WS_THICKFRAME`/`WS_MAXIMIZEBOX` 并从系统
+  菜单删除「最大化」「大小」项（gtk 侧是 `gtk_window_set_resizable`）；
+- **标签绘制**：Win32 的 `STATIC` 只认 `WM_CTLCOLORSTATIC` 返回的系统灰刷（`COLOR_BTNFACE`），
+  `WM_SETBKCOLOR` 对它无效，而 Tess 不能注册窗口过程去回答该消息。因此 win32 后端把
+  `label` 建为**无边框只读 EDIT** 并由封装层在 `show` 后用 `GetDC` + `TextOutW` 在窗体 DC
+  上自绘（`view::paint_labels` / `backend::window_draw_text`），这样「与窗体底色一致」的标签
+  真正是纯白底、且文字正常显示；gtk 的 `GtkLabel` 自带透明绘制，`window_draw_text` 为空实现；
+- **点击事件**：Tess 不能注册窗口过程，按钮的 `WM_COMMAND` 又由 `SendMessage` 直接送达父窗口
+  （不进消息队列），因此 win32 后端在消息泵里旁听**队列中的鼠标消息**（`WM_LBUTTONUP`，
+  `msg.hwnd` 即被点子控件）与 `WM_COMMAND`/`BN_CLICKED`，把被点击控件记到挂在窗体上的
+  「点击登记表」（`SetPropW`），由 `take_click` 取走；gtk 后端按既有「无回调路线」恒返回 0。
+
+已知限制：Win32 的 BUTTON 控件（`button` / `check`）由系统主题绘制，`WM_SETBKCOLOR` 不生效，
+保持控件原生外观；`panel theme=dark` 的窗体画刷仍为 `light` 的 `surface`（窗口类注册后无法
+更换，但 `panel back=` 会换）；字体句柄交由系统在进程退出时回收；**DPI 感知未处理**，
+`900x600` 等尺寸按物理像素直接使用；win32 的标签自绘在下一次 `show`/`scene_run` 时重绘，
+被窗口遮挡后再露出可能丢失文字（消息循环每轮不重绘）。
 
 ## 能力清单
 
@@ -322,7 +426,7 @@ examples/dist/tess_tui_examples.exe              # 双击等价：显示示例�
 | `theme_color(name: &String, token: &String) -> Int` | 主题令牌 → COLORREF；未知主题回退 `light`，未知令牌返回 0 |
 | `theme_window_width(name: &String) -> Int` | 主题默认窗体宽度（逻辑像素，900） |
 | `theme_window_height(name: &String) -> Int` | 主题默认窗体高度（逻辑像素，600） |
-| `node_style_name(kind: &String, theme: &String) -> String` | 节点默认样式摘要（`kind=...;width=...;height=...;pad=...;gap=...;font=...;text=#RRGGBB`） |
+| `node_style_name(kind: &String, theme: &String) -> String` | 节点默认样式摘要（`kind=...;width=...;height=...;pad=...;gap=...;font=...;text=#RRGGBB;back=transparent|#RRGGBB`） |
 
 ### 事件循环与通知
 

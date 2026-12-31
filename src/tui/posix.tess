@@ -40,6 +40,7 @@ extern "libgtk-3-0.dll" fn gtk_window_move(window: Int, x: Int, y: Int) -> Unit;
 extern "libgtk-3-0.dll" fn gtk_window_present(window: Int) -> Unit;
 extern "libgtk-3-0.dll" fn gtk_window_get_size(window: Int, width_ptr: Int, height_ptr: Int) -> Unit;
 extern "libgtk-3-0.dll" fn gtk_window_set_position(window: Int, position: Int) -> Unit;
+extern "libgtk-3-0.dll" fn gtk_window_set_resizable(window: Int, resizable: Int) -> Unit;
 extern "libgtk-3-0.dll" fn gtk_widget_override_font(widget: Int, font_description: Int) -> Unit;
 extern "libgtk-3-0.dll" fn gtk_widget_override_color(widget: Int, state: Int, color: Int) -> Unit;
 extern "libgtk-3-0.dll" fn gtk_widget_override_background_color(widget: Int, state: Int, color: Int) -> Unit;
@@ -335,6 +336,32 @@ pub fn window_center(window: Int) -> Unit {
     return;
 }
 
+/// 设置窗体是否可调整大小（GTK 用 `gtk_window_set_resizable`）。
+pub fn window_set_resizable(window: Int, resizable: Bool) -> Unit {
+    if (window == 0) {
+        return;
+    }
+    var flag: Int = 0;
+    if (resizable) {
+        flag = 1;
+    }
+    unsafe {
+        gtk_window_set_resizable(window, flag);
+    };
+    return;
+}
+
+/// GTK 的 `GtkLabel` 本身就是透明绘制（自带文本渲染），无需封装层自绘，空实现。
+pub fn window_draw_text(window: Int, x: Int, y: Int, text: String, color: Int) -> Unit {
+    return;
+}
+
+/// 取走登记的点击控件句柄；GTK 后端不注册信号回调（无回调路线），恒返回 0。
+/// 宿主需要触发点击语义时用 `click` 或直接操作控件状态（与 win32 的差异见 README）。
+pub fn take_click(window: Int) -> Int {
+    return 0;
+}
+
 /// 设置控件字号与加粗（Pango 字体描述符 + `gtk_widget_override_font`）。
 pub fn widget_set_font(widget: Int, size: Int, bold: Bool) -> Unit {
     if (widget == 0 || size <= 0) {
@@ -366,6 +393,10 @@ pub fn widget_set_font(widget: Int, size: Int, bold: Bool) -> Unit {
 
 /// 设置控件前景色与背景色（`gtk_widget_override_color` /
 /// `gtk_widget_override_background_color` + `GTK_STATE_FLAG_NORMAL`）。
+///
+/// `background` 为 `0` 表示标准样式的「透明」：GTK3 的标签与复选框本身就是透明绘制
+/// 的，只要**不下发任何背景**就自然透出窗体底色，因此这里对 `0` 直接跳过（与 win32
+/// 后端无法透明而回退窗体色的对照见 README 已知限制）。
 pub fn widget_set_colors(widget: Int, foreground: Int, background: Int) -> Unit {
     if (widget == 0) {
         return;

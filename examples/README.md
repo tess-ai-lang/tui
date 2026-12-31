@@ -9,26 +9,30 @@
 examples/dist/tess_tui_examples.exe      # 双击等价：显示示例窗体，关闭窗体即退出
 ```
 
-窗体内含标签、输入框、复选框与按钮，由一段统一 UI 语法文本描述（**不写窗体尺寸**，
-由 Tess.Tui 的标准美化主题给出默认尺寸 `900x600`）：
+窗体是**三行元素**（标签 / 输入框 / 确认按钮），居中显示、**固定尺寸**（不可调整大小、
+不可最大化）、**纯白背景**，由一段统一 UI 语法文本描述：
 
 ```text
-panel main "Tess.Tui 示例" {
+panel main "Tess.Tui 示例" 480x200 back=#FFFFFF resizable=false {
   col body pad=16 gap=12 {
-    label title "请输入姓名" style=title
-    label hint "标准主题：浅色 · 14px · 控件高 30" style=muted
-    input name placeholder="Your name"
-    check agree "同意" checked=true
-    row actions gap=8 {
-      button submit "确定" style=primary
-      button cancel "取消"
-    }
+    label ask "请输入你的名字："
+    input name width=432 height=32
+    button confirm "确认" action="你好， {name}！" width=120 height=32
   }
 }
 ```
 
-窗体默认尺寸、控件高度/宽度、字号码、间距、字色一律来自主题令牌（`src/tui/theme.tess`），
-因此不需要在场景里逐个写尺寸与颜色；`panel ... theme=dark` 可切成深色主题。
+- 第一行：纯白底标签「请输入你的名字：」；
+- 第二行：**灰色边框**的文本框（Win32 用 `WS_EX_CLIENTEDGE`）；
+- 第三行：【确认】按钮，`action=` 是点击动作模板：`{name}` 取同名输入框的当前文本，
+  点击后弹出「你好， {输入框内容}！」；
+- `back=#FFFFFF` 让窗体背景为**纯白**；`resizable=false` 固定尺寸、不可最大化；
+- **四边边距相同**：win32 布局两趟化后，内容按四边统一边距摆放（本例 `col body pad=16`，
+  四边留白均为 `16`；窗体客户区 / 内容 `432x110` 时横向 `24`、纵向 `45`，取小并受 `pad` 封顶）；
+- 窗体创建后由 `window_center` 居中到屏幕。
+
+不写这些属性时仍用 Tess.Tui 的标准美化主题（`900x600`、`surface` 底色等主题令牌见
+`src/tui/theme.tess`）；`panel ... theme=dark` 可切成深色主题。
 
 Windows 构建产物是 **Windows GUI 子系统**（PE 可选头 Subsystem = 2），所以双击时不创建
 控制台窗口；程序退出码 0 表示正常关闭。开发期也可以 `tessc run src/main.tess` 运行（带终端

@@ -160,6 +160,59 @@ test "mount applies dark theme and styles" {
     }
 }
 
+test "fixed white three-row window mounts" {
+    // 「三行元素」窗体：纯白底（panel back=#FFFFFF）、固定尺寸（resizable=false）、
+    // 标签 / 输入框 / 确认按钮（按钮带点击动作模板）。
+    let text = h::fixed_white_scene_text();
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let mounted = view::mount(&scene);
+            assert(mounted.is_ok(), "fixed white scene mounts");
+            var copy = mounted.unwrap();
+            assert(view::scene_size(&copy) == 5, "window + col + 3 controls registered");
+            assert(view::root_handle(&copy) != 0, "mount has root");
+            let ask = "ask";
+            assert(view::has_control(&copy, &ask), "label is registered");
+            let name = "name";
+            assert(view::has_control(&copy, &name), "input is registered");
+            let confirm = "confirm";
+            assert(view::has_control(&copy, &confirm), "button is registered");
+            view::destroy(&var copy);
+        }
+        case err(e) => {
+            panic(format("unexpected parse error: {}", e.message));
+        }
+    }
+}
+
+test "uniform margin centers content on both axes" {
+    // 480x200 窗体里的「三行元素」内容：432x110（标签 22 + 间距 12 + 输入框 32 + 间距 12 + 按钮 32）。
+    // 水平留白 (480-432)/2 = 24，垂直留白 (200-110)/2 = 45 → 取两者的较小值 24。
+    assert(view::uniform_margin_of(432, 110, 480, 200) == 24, "margin is the smaller of both axes");
+    // 正方形客户区与内容时两侧相等。
+    assert(view::uniform_margin_of(100, 100, 200, 200) == 50, "symmetric content gives half slack");
+    // 内容超出客户区时不留负边距。
+    assert(view::uniform_margin_of(600, 400, 480, 200) == 0, "overflow clamps to zero");
+}
+
+test "mounted scene reports uniform margin" {
+    let text = h::fixed_white_scene_text();
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let mounted = view::mount(&scene);
+            assert(mounted.is_ok(), "fixed white scene mounts");
+            var copy = mounted.unwrap();
+            assert(view::scene_margin(&copy) == 16, "mounted margin is uniform and capped by the pad");
+            view::destroy(&var copy);
+        }
+        case err(e) => {
+            panic(format("unexpected parse error: {}", e.message));
+        }
+    }
+}
+
 test "scene handle table operations" {
     var scene = view::scene_new();
     assert(view::scene_size(&scene) == 0, "empty scene");

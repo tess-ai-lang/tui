@@ -14,6 +14,13 @@
 //
 // 主题令牌语义（token 名是稳定的公开契约，供 theme_color() 导出查询）：
 //   text / muted / surface / border / accent / accent_text / danger / danger_text
+//
+// 控件默认背景（`NodeStyle.back_color`）的取值约定：
+//   - `0`            = **透明**（后端不下发任何背景，控件沿用宿主/窗体原生外观）；
+//   - `> 0`          = COLORREF，后端把该色作为控件背景；
+//   - `THEME_BG_SURFACE`  = 占位值，表示「与窗体背景色一致」，由 `node_style_back`
+//     结合主题解析成真实的 `surface` 令牌（属性本身没有主题上下文）。
+// 文本（`text`）与选框（`check`）类控件默认透明；后端无法透明时回退为窗体背景色。
 
 import std::string;
 import "domain.tess" as d;
@@ -140,6 +147,16 @@ pub fn dark_theme() -> Theme {
     return theme;
 }
 
+/// 换掉主题的 `surface` 令牌（窗体背景色显式覆盖，如 `panel back=#FFFFFF`）。
+/// 其余令牌（字号、间距、主色…）保持不变；「与窗体一致」的控件背景随之改变。
+pub fn theme_with_surface(base: Theme, surface: Int) -> Theme {
+    var out = base;
+    if (surface > 0) {
+        out.surface = surface;
+    }
+    return out;
+}
+
 /// 按名字取主题；未知或空名回退到 `light`（运行期防御，解析期由 theme_code 拦住）。
 pub fn theme_by_name(name: &String) -> Theme {
     let code = theme_code(name);
@@ -194,6 +211,9 @@ pub fn theme_token_color(theme_name_text: &String, token: &String) -> Int {
     let theme = theme_by_name(theme_name_text);
     return theme_color(&theme, token);
 }
+
+/// 「背景与窗体一致」占位值（解析期无主题上下文时使用，最终由 `node_style_back` 落地）。
+pub const THEME_BG_SURFACE: Int = -1;
 
 // ---- 受控样式名 ----
 
@@ -332,10 +352,14 @@ pub fn node_style(kind: Int, theme: &Theme, style: Int) -> NodeStyle {
         out.width = 0;
         out.height = theme.control_height - 4;
         out.text_color = theme.text;
+        // 选框默认背景透明（原生复选框本就是叠在窗体上的图文）。
+        out.back_color = 0;
     }
     if (kind == d::NODE_TEXT) {
         out.width = theme.input_width + theme.gap * 8;
         out.height = theme.control_height * 4;
+        // 文本控件默认背景透明（后端无法透明时按窗体背景色回退）。
+        out.back_color = 0;
     }
     if (kind == d::NODE_SPACE) {
         out.width = theme.gap;
@@ -373,8 +397,61 @@ pub fn apply_style(base: NodeStyle, theme: &Theme, style: Int) -> NodeStyle {
     return out;
 }
 
+// ---- 控件背景语义 ----
+
+/// 节点默认背景的语义代码：`BG_TRANSPARENT` 透明、`BG_WINDOW` 与窗体背景色一致、
+/// `BG_FILL` 明确填充色（按钮强调色块等）。
+pub const BG_TRANSPARENT: Int = 0;
+pub const BG_WINDOW: Int = 1;
+pub const BG_FILL: Int = 2;
+
+/// 标准样式里该类节点「是否透明」，与后端能力无关（供导出层与文档查询）。
+/// 文本（`text`）与选框（`check`）默认为透明；`panel` 与实心按钮为不透明。
+pub fn node_style_transparent(kind: Int, style: Int) -> Bool {
+    if (kind == d::NODE_PANEL) {
+        return false;
+    }
+    if (kind == d::NODE_BUTTON && style_is_filled(style)) {
+        return false;
+    }
+    if (kind == d::NODE_TEXT || kind == d::NODE_CHECK) {
+        return true;
+    }
+    return false;
+}
+
+/// 标准样式里该类节点背景的语义代码：0 透明 / 1 与窗体一致 / 2 填充色。
+pub fn node_style_background(kind: Int, style: Int) -> Int {
+    if (kind == d::NODE_PANEL) {
+        return BG_WINDOW;
+    }
+    if (kind == d::NODE_BUTTON && style_is_filled(style)) {
+        return BG_FILL;
+    }
+    if (kind == d::NODE_TEXT || kind == d::NODE_CHECK) {
+        return BG_TRANSPARENT;
+    }
+    return BG_WINDOW;
+}
+
+/// 把节点默认背景落成真实 COLORREF：`THEME_BG_SURFACE` 等占位值按主题 `surface` 解析，
+/// `0` 保持透明，其余为显式填充色。
+pub fn node_style_back_color(kind: Int, theme: &Theme, style: Int) -> Int {
+    let base = node_style(kind, theme, style);
+    let code = node_style_background(kind, style);
+    if (code == BG_TRANSPARENT) {
+        return 0;
+    }
+    if (code == BG_WINDOW) {
+        return theme.surface;
+    }
+    return base.back_color;
+}
+
 /// 节点关键字 + 主题名 → 该节点的默认样式摘要（供导出层与文档查询）。
 /// 未知节点返回空串；未知主题回退 `light`。
+/// `back=` 取 `transparent`（透明，`text` / `check`）或 `#RRGGBB`（实际下发的背景色，
+/// 其余节点为主题 `surface`，即与窗体背景色一致）。
 pub fn node_style_name(kind_keyword: &String, theme_name_text: &String) -> String {
     let kind = d::node_code(kind_keyword);
     if (kind == d::NODE_NONE) {
@@ -382,7 +459,11 @@ pub fn node_style_name(kind_keyword: &String, theme_name_text: &String) -> Strin
     }
     let theme = theme_by_name(theme_name_text);
     let style = node_style(kind, &theme, STYLE_DEFAULT);
-    return format("kind={};width={};height={};pad={};gap={};font={};text={}", d::node_keyword(kind), style.width, style.height, style.pad, style.gap, style.font, color_hex(style.text_color));
+    var back = "transparent";
+    if (!node_style_transparent(kind, STYLE_DEFAULT)) {
+        back = color_hex(node_style_back_color(kind, &theme, STYLE_DEFAULT));
+    }
+    return format("kind={};width={};height={};pad={};gap={};font={};text={};back={}", d::node_keyword(kind), style.width, style.height, style.pad, style.gap, style.font, color_hex(style.text_color), back);
 }
 
 /// COLORREF → `#RRGGBB`（大写十六进制，便于回显与文档）。

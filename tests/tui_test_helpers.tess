@@ -717,6 +717,69 @@ pub fn node_color_of(text: String, name: String) -> Int {
     }
 }
 
+/// 节点背景色属性（`back=`）解析出的 COLORREF；未设置返回 0，失败返回 -1。
+pub fn node_back_of(text: String, name: String) -> Int {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.back;
+                }
+                case none => {
+                    return -1;
+                }
+            }
+        }
+        case err(fault) => {
+            return -1;
+        }
+    }
+}
+
+/// 节点可调整尺寸属性（`resizable=`）；未设置返回 true，解析失败返回 false。
+pub fn node_resizable_of(text: String, name: String) -> Bool {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.resizable;
+                }
+                case none => {
+                    return false;
+                }
+            }
+        }
+        case err(fault) => {
+            return false;
+        }
+    }
+}
+
+/// 节点点击动作模板（`action=`）；未设置返回空串。
+pub fn node_action_of(text: String, name: String) -> String {
+    let parsed = d::parse_scene(&text);
+    match (parsed) {
+        case ok(scene) => {
+            let found = d::scene_find(&scene, &name);
+            match (found) {
+                case some(node) => {
+                    return node.action;
+                }
+                case none => {
+                    return "";
+                }
+            }
+        }
+        case err(fault) => {
+            return "";
+        }
+    }
+}
+
 /// 颜色字面量解析（非法返回 -1）。
 pub fn parsed_color(text: String) -> Int {
     return d::parse_color(&text);
@@ -792,9 +855,67 @@ pub fn theme_names_text() -> String {
     return th::theme_names();
 }
 
+/// 样式摘要的 back= 取值是否恰为 `transparent`（按后缀比对）。
+pub fn back_is_transparent(summary: String) -> Bool {
+    let marker = ";back=transparent";
+    let size = marker.len();
+    if (summary.len() < size) {
+        return false;
+    }
+    let tail = string::byte_slice(summary, summary.len() - size, summary.len());
+    return tail == marker;
+}
+
+/// 节点默认背景是否透明（标准样式语义，`text` / `check` 应为 true）。
+pub fn node_style_transparent(kind: String, style: String) -> Bool {
+    let code = th::style_code(&style);
+    return th::node_style_transparent(d::node_code(&kind), code);
+}
+
+/// 节点默认背景的语义代码（0 透明 / 1 与窗体一致 / 2 填充色）。
+pub fn node_style_background(kind: String, style: String) -> Int {
+    let code = th::style_code(&style);
+    return th::node_style_background(d::node_code(&kind), code);
+}
+
+/// 节点默认背景实际下发的 COLORREF（0 = 透明，否则为填充色）。
+pub fn node_style_back_color(kind: String, theme_name: String, style: String) -> Int {
+    let theme = th::theme_by_name(&theme_name);
+    let code = th::style_code(&style);
+    return th::node_style_back_color(d::node_code(&kind), &theme, code);
+}
+
+/// 主题的 `surface` 令牌（窗体背景色）。
+pub fn theme_surface_color(theme_name: String) -> Int {
+    let theme = th::theme_by_name(&theme_name);
+    return theme.surface;
+}
+
 /// COLORREF 回显文本。
 pub fn color_hex_text(color: Int) -> String {
     return th::color_hex(color);
+}
+
+/// 「三行元素」的窗体场景：纯白底、固定尺寸、标签 / 输入框 / 确认按钮。
+pub fn fixed_white_scene_text() -> String {
+    return "panel main " + q("示例") + " 480x200 back=#FFFFFF resizable=false {" + nl() + "  col body pad=16 gap=12 {" + nl() + "    label ask " + q("请输入你的名字：") + nl() + "    input name width=432 height=32" + nl() + "    button confirm " + q("确认") + " action=" + q("你好， {name}！") + nl() + "  }" + nl() + "}";
+}
+
+/// 主题 `surface` 覆盖后的值。
+pub fn theme_surface_overridden(theme_name: String, surface: Int) -> Int {
+    let theme = th::theme_by_name(&theme_name);
+    let updated = th::theme_with_surface(theme, surface);
+    return updated.surface;
+}
+
+/// 字节查找（`byte_find`）。
+pub fn find_in_text(text: String, needle: String) -> Int {
+    return d::byte_find(&text, &needle);
+}
+
+/// 字节查找（带起点 `byte_find_in`）。
+pub fn find_in_text_from(text: String, needle: String, start: Int) -> Int {
+    return d::byte_find_in(&text, &needle, start);
 }
 
 /// 带主题与样式属性的场景文本（验证新属性解析与挂载）。
